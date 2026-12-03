@@ -360,6 +360,7 @@ const server = createServer((request, response) => {
   sendJson(response, 405, { error: "Method not allowed" });
 });
 
-server.listen(port, "0.0.0.0", () => {
-  process.stdout.write("TalkToMe backend listening on http://localhost:" + port + "\n");
+const host = process.env.HOST || "127.0.0.1";
+server.listen(port, host, () => {
+  process.stdout.write("TalkToMe backend listening on http://" + host + ":" + port + "\n");
 });
