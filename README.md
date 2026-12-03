@@ -68,6 +68,10 @@ Example values:
 
 Compatible providers can differ in their tool-call and token-limit support. Keys are never returned from /api/config.
 
+## Network exposure
+
+The backend and Vite development server bind to `127.0.0.1` by default. This keeps the unauthenticated LLM proxy local to the machine. Do not change `HOST` or `VITE_HOST` to a public interface or deploy this backend publicly without adding authentication, rate limiting and request quotas first.
+
 ## Privacy and permissions
 
 - Microphone and camera are requested only after the user activates them.
