@@ -353,7 +353,7 @@ async function runAssistantTurn(): Promise<void> {
         transcript.scrollTop = transcript.scrollHeight;
         pendingPhrases.push(...phraseBuffer.push(event.text));
         if (speechTurn.current) {
-          for (const phrase of pendingPhrases.splice(0)) speechTurn.pushText(phrase + " ");
+          for (const phrase of pendingPhrases.splice(0)) speechTurn.current.pushText(phrase + " ");
         }
       } else if (event.type === "tool") {
         showToolEvent(event.name);
@@ -366,8 +366,8 @@ async function runAssistantTurn(): Promise<void> {
     if (speechSetup) await speechSetup;
     if (thisTurn !== turnNumber || controller.signal.aborted) return;
 
-    if (speechTurn) {
-      for (const phrase of pendingPhrases.splice(0)) speechTurn.pushText(phrase);
+    if (speechTurn.current) {
+      for (const phrase of pendingPhrases.splice(0)) speechTurn.current.pushText(phrase);
       await speechTurn.current.finish();
       await playback.waitForIdle();
     } else {
