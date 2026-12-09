@@ -249,7 +249,7 @@ async function loadVoiceModel(): Promise<void> {
     await tts.load((message) => {
       ttsStatus.textContent = message;
     });
-    ttsStatus.textContent = "Kokoro loaded";
+    ttsStatus.textContent = tts.usingBrowserFallback ? "Browser voice ready" : "Kokoro loaded";
     voiceSelect.disabled = false;
     voiceSelect.innerHTML = "";
     const voices = tts.availableVoices.filter((voice) => voice.locale.toLowerCase().startsWith("en"));
