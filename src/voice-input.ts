@@ -48,6 +48,10 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   private noiseFloor = 0.006;
   private vadTimer = 0;
   private finalTimer = 0;
+  private restartTimer = 0;
+  private restartDelay = 300;
+  private recognitionBlocked = false;
+  private transcriptionController: AbortController | null = null;
   private pendingTranscript = "";
   private recorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
@@ -60,6 +64,8 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     if (this.active) return;
     this.mode = mode;
     this.hostedEnabled = hostedEnabled;
+    this.recognitionBlocked = false;
+    this.restartDelay = 300;
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -106,19 +112,19 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     recognition.maxAlternatives = 1;
     recognition.onresult = (event) => this.handleRecognitionResult(event);
     recognition.onerror = (event) => {
-      if (event.error && event.error !== "no-speech" && event.error !== "aborted") {
-        this.options.onError("Speech recognition: " + event.error);
+      const code = event.error || "unknown";
+      if (code === "not-allowed" || code === "service-not-allowed" ||
+          code === "audio-capture" || code === "language-not-supported") {
+        this.recognitionBlocked = true;
+        window.clearTimeout(this.restartTimer);
+        this.options.onError("Speech recognition unavailable (" + code + "). Check microphone permission or switch to Hosted STT.");
+        return;
+      }
+      if (code !== "no-speech" && code !== "aborted") {
+        this.options.onError("Speech recognition: " + code);
       }
     };
-    recognition.onend = () => {
-      if (this.active && !this.muted) {
-        try {
-          recognition.start();
-        } catch {
-          // The speech engine may already be restarting.
-        }
-      }
-    };
+    recognition.onend = () => this.scheduleRecognitionRestart(recognition);
     this.speechRecognition = recognition;
 
     try {
@@ -131,6 +137,23 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
 
   setPlaybackActive(active: boolean): void {
     this.playbackActive = active;
+  }
+
+  private scheduleRecognitionRestart(recognition: SpeechRecognitionLike): void {
+    window.clearTimeout(this.restartTimer);
+    if (!this.active || this.muted || this.recognitionBlocked) return;
+    const delay = this.restartDelay;
+    this.restartDelay = Math.min(4000, Math.round(this.restartDelay * 1.7));
+    this.restartTimer = window.setTimeout(() => {
+      if (!this.active || this.muted || this.recognitionBlocked ||
+          this.speechRecognition !== recognition) return;
+      try {
+        recognition.start();
+        this.restartDelay = 300;
+      } catch {
+        this.scheduleRecognitionRestart(recognition);
+      }
+    }, delay);
   }
 
   private handleRecognitionResult(event: SpeechResultEvent): void {
@@ -221,16 +244,24 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   private async sendHostedAudio(blob: Blob): Promise<void> {
     try {
       this.options.onStatus("Transcribing audio · hosted STT");
+      this.transcriptionController?.abort();
+      const controller = new AbortController();
+      this.transcriptionController = controller;
       const response = await fetch("/api/transcribe", {
         method: "POST",
         headers: { "Content-Type": blob.type || "audio/webm" },
-        body: blob
+        body: blob,
+        signal: controller.signal
       });
       const result = await response.json() as { text?: string; error?: string };
       if (!response.ok) throw new Error(result.error || "Transcription failed.");
-      if (result.text?.trim()) this.options.onTranscript(result.text.trim());
+      if (this.active && !this.muted && result.text?.trim()) this.options.onTranscript(result.text.trim());
     } catch (error) {
-      this.options.onError(error instanceof Error ? error.message : "Hosted transcription failed.");
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        this.options.onError(error instanceof Error ? error.message : "Hosted transcription failed.");
+      }
+    } finally {
+      this.transcriptionController = null;
     }
   }
 
@@ -240,14 +271,16 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       for (const track of this.stream.getAudioTracks()) track.enabled = !muted;
     }
     if (muted) {
+      window.clearTimeout(this.restartTimer);
       this.speechRecognition?.stop();
       this.endRecording();
+      this.transcriptionController?.abort();
       this.options.onInterim("");
     } else if (this.active && this.speechRecognition) {
       try {
         this.speechRecognition.start();
       } catch {
-        // Recognition may already be restarting.
+        this.scheduleRecognitionRestart(this.speechRecognition);
       }
     }
   }
@@ -256,6 +289,9 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.active = false;
     window.clearInterval(this.vadTimer);
     window.clearTimeout(this.finalTimer);
+    window.clearTimeout(this.restartTimer);
+    this.transcriptionController?.abort();
+    this.transcriptionController = null;
     this.speechRecognition?.abort();
     this.speechRecognition = null;
     this.endRecording();
