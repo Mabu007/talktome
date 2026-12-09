@@ -232,7 +232,8 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.recorder.onstop = () => {
       const blob = new Blob(this.recordedChunks, { type: this.recorder?.mimeType || "audio/webm" });
       this.recordedChunks = [];
-      if (blob.size > 1200) void this.sendHostedAudio(blob);
+      // Do not upload a final partial recording after the user mutes or stops.
+      if (blob.size > 1200 && this.active && !this.muted) void this.sendHostedAudio(blob);
     };
     this.recorder.start();
   }
@@ -242,11 +243,11 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   }
 
   private async sendHostedAudio(blob: Blob): Promise<void> {
+    this.transcriptionController?.abort();
+    const controller = new AbortController();
+    this.transcriptionController = controller;
     try {
       this.options.onStatus("Transcribing audio · hosted STT");
-      this.transcriptionController?.abort();
-      const controller = new AbortController();
-      this.transcriptionController = controller;
       const response = await fetch("/api/transcribe", {
         method: "POST",
         headers: { "Content-Type": blob.type || "audio/webm" },
@@ -261,7 +262,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
         this.options.onError(error instanceof Error ? error.message : "Hosted transcription failed.");
       }
     } finally {
-      this.transcriptionController = null;
+      if (this.transcriptionController === controller) this.transcriptionController = null;
     }
   }
 
