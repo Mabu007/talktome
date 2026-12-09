@@ -5,7 +5,7 @@ A low-cost, browser-first AI voice companion with local Kokoro speech generation
 ## Implemented in V1
 
 - Responsive browser UI centred on an animated SVG character and transcript.
-- Local Kokoro text-to-speech using MediaPipe Tasks Audio and its incremental streaming API.
+- Local Kokoro text-to-speech using MediaPipe Tasks Audio and its incremental streaming API, with browser speech synthesis as an automatic fallback when Kokoro cannot initialise.
 - Phrase-level buffering between streamed LLM text and Kokoro.
 - Web Audio PCM scheduling with amplitude-driven mouth movement and interrupt/clear behaviour.
 - Browser SpeechRecognition adapter plus optional hosted STT proxy.
@@ -47,11 +47,11 @@ The Node server serves the built application at http://localhost:8787.
 
 The TTS model is not downloaded at app startup. Press Start talking to load it. The app tries the GPU-oriented bundle when WebGPU exists, then falls back to the CPU-compatible model if that delegate fails. The first download is approximately 295 MB. Keep disk and RAM headroom; close other heavy tabs on a 4 GB PC.
 
-The voice selector is populated from the model at runtime. Kokoro runs in the browser; generated audio is not sent to the LLM provider.
+The voice selector is populated from the active speech engine. Kokoro runs in the browser; generated audio is not sent to the LLM provider. If the local model fails to load, TalkToMe uses the browser/OS speech synthesis engine so the conversation can still speak. Browser voice quality and available voices vary by device.
 
 ## Speech recognition
 
-Browser SpeechRecognition is the default. Availability and whether audio is sent to a vendor service depend on the browser implementation; it is not guaranteed to be offline.
+Browser SpeechRecognition is the default. It restarts with bounded backoff after normal session endings and stops retrying on permission, capture or unsupported-language errors. Availability and whether audio is sent to a vendor service depend on the browser implementation; it is not guaranteed to be offline. Hosted STT remains an optional provider fallback.
 
 Hosted STT is optional. Set STT_BASE_URL, STT_API_KEY and STT_MODEL on the Node backend, then choose Hosted STT in settings. For compatible transcription APIs, STT_BASE_URL should be the full transcription endpoint URL. Hosted STT is not enabled by default.
 
