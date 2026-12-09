@@ -31,6 +31,10 @@ export class KokoroSpeechProvider implements TextToSpeechProvider {
     return this.task !== null || this.browserFallback;
   }
 
+  get usingBrowserFallback(): boolean {
+    return this.browserFallback;
+  }
+
   async load(onStatus: (message: string) => void = () => undefined): Promise<void> {
     if ((this.task || this.browserFallback) && !this.needsRecreate) return;
     if (this.task && this.needsRecreate) {
