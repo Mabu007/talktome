@@ -32,7 +32,7 @@ export class KokoroSpeechProvider implements TextToSpeechProvider {
   }
 
   async load(onStatus: (message: string) => void = () => undefined): Promise<void> {
-    if (this.task && !this.needsRecreate) return;
+    if ((this.task || this.browserFallback) && !this.needsRecreate) return;
     if (this.task && this.needsRecreate) {
       this.task.cancel();
       this.task.close();
@@ -43,59 +43,62 @@ export class KokoroSpeechProvider implements TextToSpeechProvider {
     if (this.loading) return this.loading;
 
     this.loading = (async () => {
-      onStatus("Loading local Kokoro · first download about 295 MB");
-      const fileset = await FilesetResolver.forAudioTasks(AUDIO_WASM_URL);
-      let loadedTask: TextToSpeech | null = null;
+      try {
+        onStatus("Loading local Kokoro · first download about 295 MB");
+        const fileset = await FilesetResolver.forAudioTasks(AUDIO_WASM_URL);
+        let loadedTask: TextToSpeech | null = null;
 
-      if ("gpu" in navigator) {
-        try {
-          onStatus("Trying Kokoro with browser GPU acceleration");
+        if ("gpu" in navigator) {
+          try {
+            onStatus("Trying Kokoro with browser GPU acceleration");
+            loadedTask = await TextToSpeech.createFromOptions(fileset, {
+              baseOptions: { modelAssetPath: KOKORO_GPU_MODEL, delegate: "GPU" },
+              defaultVoiceId: this.activeVoice,
+              speakingRate: this.speakingRate
+            });
+          } catch {
+            onStatus("GPU delegate unavailable · switching to CPU model");
+          }
+        }
+
+        if (!loadedTask) {
+          onStatus("Loading CPU-compatible Kokoro model");
           loadedTask = await TextToSpeech.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: KOKORO_GPU_MODEL, delegate: "GPU" },
+            baseOptions: { modelAssetPath: KOKORO_CPU_MODEL, delegate: "CPU" },
             defaultVoiceId: this.activeVoice,
             speakingRate: this.speakingRate
           });
-        } catch {
-          onStatus("GPU delegate unavailable · switching to CPU model");
         }
-      }
 
-      if (!loadedTask) {
-        onStatus("Loading CPU-compatible Kokoro model");
-        loadedTask = await TextToSpeech.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: KOKORO_CPU_MODEL, delegate: "CPU" },
-          defaultVoiceId: this.activeVoice,
-          speakingRate: this.speakingRate
-        });
+        this.task = loadedTask;
+        this.browserFallback = false;
+        const voiceList = await loadedTask.listVoices();
+        this.voices = voiceList.map((voice) => ({
+          voiceId: voice.voiceId,
+          displayName: voice.displayName,
+          locale: voice.locale
+        }));
+        onStatus("Local Kokoro ready");
+      } catch (error) {
+        const synthesis = typeof window !== "undefined" ? window.speechSynthesis : null;
+        if (!synthesis) throw error;
+        // Browser voices are supplied by the OS/browser and require no model download.
+        this.browserFallback = true;
+        this.task = null;
+        this.voices = synthesis.getVoices().map((voice) => ({
+          voiceId: voice.voiceURI,
+          displayName: voice.name,
+          locale: voice.lang
+        }));
+        if (this.voices.length && !this.voices.some((voice) => voice.voiceId === this.activeVoice)) {
+          this.activeVoice = this.voices[0].voiceId;
+        }
+        onStatus("Local Kokoro unavailable · using a browser voice instead");
       }
-
-      this.task = loadedTask;
-      const voiceList = await loadedTask.listVoices();
-      this.voices = voiceList.map((voice) => ({
-        voiceId: voice.voiceId,
-        displayName: voice.displayName,
-        locale: voice.locale
-      }));
-      onStatus("Local Kokoro ready");
     })();
 
     try {
       await this.loading;
-      this.browserFallback = false;
-    } catch (error) {
-      // Keep voice output available when the local model cannot load on this device.
-      const synthesis = typeof window !== "undefined" ? window.speechSynthesis : null;
-      if (!synthesis) throw error;
-      const browserVoices = synthesis.getVoices();
-      if (!browserVoices.length) throw error;
-      this.browserFallback = true;
-      this.task = null;
-      this.voices = browserVoices.map((voice) => ({
-        voiceId: voice.voiceURI,
-        displayName: voice.name,
-        locale: voice.lang
-      }));
-      onStatus("Local Kokoro unavailable · using a browser voice instead");
     } finally {
       this.loading = null;
     }
