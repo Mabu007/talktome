@@ -12,7 +12,7 @@ TalkToMe is a browser-first application backed by a small Node.js HTTP server.
 
 ## Kokoro TTS
 
-The browser uses Google MediaPipe Tasks Audio with the LiteRT-LM Kokoro-82M model bundle. The current JavaScript API includes openStream, pushText and finishInput, so incremental text input is used rather than issuing one synthesis request per token.
+The primary browser voice uses Google MediaPipe Tasks Audio with the LiteRT-LM Kokoro-82M model bundle. The current JavaScript API includes openStream, pushText and finishInput, so incremental text input is used rather than issuing one synthesis request per token. If Kokoro cannot initialise, the adapter falls back to the browser/OS SpeechSynthesis engine. This fallback avoids a silent failure, although voice quality and availability depend on the device.
 
 The app lazily loads the model after the user starts a conversation. It tries the GPU-oriented model only when WebGPU exists and falls back to the CPU model if initialization fails. Hardware compatibility is not assumed from WebGPU presence alone.
 
@@ -22,7 +22,7 @@ The referenced Kokoro model bundle is approximately 295 MB. Published model note
 
 The default adapter is browser SpeechRecognition when the browser exposes it. Browser speech recognition may use a browser-vendor network service and is not guaranteed to be offline.
 
-Hosted STT is optional and remains disabled unless STT_BASE_URL, STT_API_KEY and STT_MODEL are all set on the backend. The browser sends only a speech segment to the same-origin endpoint; the provider key never reaches the client.
+Browser recognition restarts after normal engine session endings with a bounded backoff. Permission denial, missing capture devices and unsupported languages stop automatic retries and surface an actionable error. Hosted STT is optional and remains disabled unless STT_BASE_URL, STT_API_KEY and STT_MODEL are all set on the backend. The browser sends only a speech segment to the same-origin endpoint; the provider key never reaches the client. In-flight hosted transcription is aborted when the microphone is muted or stopped.
 
 The recommended MediaPipe Audio Transcriber Parakeet bundle is about 615 MB before runtime overhead. Published mobile peak RAM figures are about 765–779 MB. Loading it beside Kokoro on a 4 GB Celeron would be an avoidable memory risk. A future local-STT experiment should be explicit, lazy-loaded, and benchmarked on the target PC before it becomes a default.
 
