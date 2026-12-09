@@ -325,7 +325,7 @@ async function serveStatic(pathname: string, response: ServerResponse): Promise<
   }
 }
 
-const server = createServer((request, response) => {
+export function handleRequest(request: IncomingMessage, response: ServerResponse): void {
   const url = new URL(request.url || "/", "http://localhost");
   if (request.method === "GET" && url.pathname === "/api/health") {
     const memory = process.memoryUsage();
@@ -360,7 +360,11 @@ const server = createServer((request, response) => {
   sendJson(response, 405, { error: "Method not allowed" });
 });
 
-const host = process.env.HOST || "127.0.0.1";
-server.listen(port, host, () => {
-  process.stdout.write("TalkToMe backend listening on http://" + host + ":" + port + "\n");
-});
+}
+
+if (!process.env.VERCEL) {
+  const host = process.env.HOST || "127.0.0.1";
+  createServer(handleRequest).listen(port, host, () => {
+    process.stdout.write("TalkToMe backend listening on http://" + host + ":" + port + "\\n");
+  });
+}
