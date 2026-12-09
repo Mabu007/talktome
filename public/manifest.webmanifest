@@ -1,0 +1,9 @@
+{
+  "name": "TalkToMe Voice Companion",
+  "short_name": "TalkToMe",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#10131b",
+  "theme_color": "#10131b",
+  "description": "A lightweight, browser-first AI voice companion."
+}
