@@ -121,14 +121,14 @@
         <details class="settings-panel">
           <summary><span class="settings-title"><span class="settings-icon">⚙</span> Voice & settings</span><span class="settings-chevron">⌄</span></summary>
           <div class="settings-content">
-            <label class="field-label" for="voice-select">Kokoro voice</label>
+            <label class="field-label" for="voice-select">Speech voice</label>
             <select id="voice-select" disabled><option value="af_heart">Heart · American English</option></select>
             <div class="field-row"><label class="field-label" for="speed-range">Speech speed <span id="speed-value">1.0×</span></label></div>
             <input id="speed-range" type="range" min="0.8" max="1.2" step="0.05" value="1" />
             <label class="field-label" for="stt-select">Speech recognition</label>
             <select id="stt-select"><option value="browser">Browser speech recognition</option><option value="hosted">Optional hosted STT</option></select>
             <p class="setting-help">Browser recognition may use the browser vendor’s speech service. Hosted STT is disabled until configured on the server.</p>
-            <div class="model-row"><span>Local speech generation</span><span id="tts-status" class="model-status">Not loaded</span></div>
+            <div class="model-row"><span>Speech synthesis engine</span><span id="tts-status" class="model-status">Not loaded</span></div>
             <div class="model-row"><span>Backend memory</span><span id="backend-memory" class="model-status">—</span></div>
             <div class="model-row"><span>Browser memory</span><span id="browser-memory" class="model-status">—</span></div>
             <button id="unload-voice-button" class="text-button" type="button">Unload local voice model</button>
