@@ -252,11 +252,19 @@ async function loadVoiceModel(): Promise<void> {
     ttsStatus.textContent = tts.usingBrowserFallback ? "Browser voice ready" : "Kokoro loaded";
     voiceSelect.disabled = false;
     voiceSelect.innerHTML = "";
-    const voices = tts.availableVoices.filter((voice) => voice.locale.toLowerCase().startsWith("en"));
+    const voices = tts.availableVoices.filter((voice) =>
+      tts.usingBrowserFallback || voice.locale.toLowerCase().startsWith("en")
+    );
     for (const voice of voices) {
       const option = document.createElement("option");
       option.value = voice.voiceId;
       option.textContent = voice.displayName + " · " + voice.locale;
+      voiceSelect.appendChild(option);
+    }
+    if (!voices.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "System default voice";
       voiceSelect.appendChild(option);
     }
     const preferred = voices.some((voice) => voice.voiceId === savedSettings.voiceId)
