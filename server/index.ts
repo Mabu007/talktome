@@ -358,13 +358,11 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
     return;
   }
   sendJson(response, 405, { error: "Method not allowed" });
-});
-
 }
 
 if (!process.env.VERCEL) {
   const host = process.env.HOST || "127.0.0.1";
   createServer(handleRequest).listen(port, host, () => {
-    process.stdout.write("TalkToMe backend listening on http://" + host + ":" + port + "\\n");
+    process.stdout.write("TalkToMe backend listening on http://" + host + ":" + port + "\n");
   });
 }
