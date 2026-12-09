@@ -38,7 +38,9 @@ export class AudioPlaybackController {
 
     const startAt = Math.max(this.context.currentTime + 0.035, this.nextStartTime);
     source.onended = () => {
-      this.activeSources.delete(source);
+      // stop() clears the set before scheduled onended events are delivered.
+      // Ignore those late events so cancellation cannot emit duplicate end states.
+      if (!this.activeSources.delete(source)) return;
       if (this.activeSources.size === 0) {
         this.started = false;
         this.stopMeter();
