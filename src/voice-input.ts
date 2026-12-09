@@ -37,7 +37,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
-  private timeData: Float32Array | null = null;
+  private timeData: Float32Array<ArrayBuffer> | null = null;
   private speechRecognition: SpeechRecognitionLike | null = null;
   private active = false;
   private muted = false;

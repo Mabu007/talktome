@@ -319,7 +319,7 @@ async function runAssistantTurn(): Promise<void> {
   const assistantBody = appendMessage({ role: "assistant", content: "" }, true);
   const phraseBuffer = new PhraseBuffer(28, 168);
   const pendingPhrases: string[] = [];
-  let speechTurn: Awaited<ReturnType<KokoroSpeechProvider["openTurn"]>> | null = null;
+  const speechTurn: { current: Awaited<ReturnType<KokoroSpeechProvider["openTurn"]>> | null } = { current: null };
   let speechSetup: Promise<void> | null = null;
   let assistantText = "";
 
@@ -327,8 +327,8 @@ async function runAssistantTurn(): Promise<void> {
     if (speechSetup) return speechSetup;
     speechSetup = tts.openTurn().then((turn) => {
       if (thisTurn !== turnNumber || controller.signal.aborted) return;
-      speechTurn = turn;
-      for (const phrase of pendingPhrases.splice(0)) speechTurn.pushText(phrase + " ");
+      speechTurn.current = turn;
+      for (const phrase of pendingPhrases.splice(0)) speechTurn.current.pushText(phrase + " ");
     }).catch((error) => {
       ttsStatus.textContent = "Voice unavailable";
       showNotice(
@@ -352,7 +352,7 @@ async function runAssistantTurn(): Promise<void> {
         assistantBody.classList.remove("message-pending");
         transcript.scrollTop = transcript.scrollHeight;
         pendingPhrases.push(...phraseBuffer.push(event.text));
-        if (speechTurn) {
+        if (speechTurn.current) {
           for (const phrase of pendingPhrases.splice(0)) speechTurn.pushText(phrase + " ");
         }
       } else if (event.type === "tool") {
@@ -368,7 +368,7 @@ async function runAssistantTurn(): Promise<void> {
 
     if (speechTurn) {
       for (const phrase of pendingPhrases.splice(0)) speechTurn.pushText(phrase);
-      await speechTurn.finish();
+      await speechTurn.current.finish();
       await playback.waitForIdle();
     } else {
       assistantBody.classList.remove("message-pending");
