@@ -30,7 +30,7 @@ export class AudioPlaybackController {
   enqueue(samples: Float32Array, sampleRateHz: number): void {
     if (!samples.length || this.context.state === "closed") return;
     const buffer = this.context.createBuffer(1, samples.length, sampleRateHz);
-    buffer.copyToChannel(samples, 0);
+    buffer.copyToChannel(new Float32Array(samples), 0);
     const source = this.context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.output);
