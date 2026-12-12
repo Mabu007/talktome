@@ -428,7 +428,7 @@ function App() {
       onInterim: setVoiceInterim,
       onActivity: (active) => {
         if (active) setVoiceStatus("Listening…");
-        else if (voiceActive) setVoiceStatus("Listening for your next message");
+        else setVoiceStatus("Listening for your next message");
       },
       onStatus: setVoiceStatus,
       onError: setNotice
@@ -487,7 +487,7 @@ function App() {
     });
     window.setTimeout(() => apiRef.current?.scrollToContent?.(activeSession.elements || [], { fitToContent: true }), 80);
     lastSceneRef.current = activeSession.id;
-  }, [activeId]);
+  }, [activeId, backgroundMode]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
