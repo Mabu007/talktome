@@ -106,12 +106,12 @@ const tools: AgentToolDefinition[] = [
   },
   {
     name: "board_update_selected",
-    description: "Move or restyle the currently selected whiteboard elements. Only supplied properties are changed.",
+    description: "Move the currently selected objects together using deltaX/deltaY, or restyle them. Only supplied properties are changed.",
     parameters: {
       type: "object",
       properties: {
-        x: number,
-        y: number,
+        deltaX: number,
+        deltaY: number,
         strokeColor: string,
         backgroundColor: string,
         opacity: number

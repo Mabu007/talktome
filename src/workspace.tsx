@@ -223,14 +223,14 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
       const selectedIds = new Set(Object.keys(selected).filter((id) => selected[id]));
       if (!selectedIds.size) return { error: "Select one or more objects first." };
       const changes: Record<string, any> = {};
-      if (typeof args.x === "number") changes.x = bounded(args.x, 0, -10000, 10000);
-      if (typeof args.y === "number") changes.y = bounded(args.y, 0, -10000, 10000);
+      const deltaX = bounded(args.deltaX, 0, -3000, 3000);
+      const deltaY = bounded(args.deltaY, 0, -3000, 3000);
       if (typeof args.strokeColor === "string") changes.strokeColor = args.strokeColor;
       if (typeof args.backgroundColor === "string") changes.backgroundColor = args.backgroundColor;
       if (typeof args.opacity === "number") changes.opacity = bounded(args.opacity, 100, 10, 100);
-      if (!Object.keys(changes).length) return { error: "No supported changes were supplied." };
+      if (!Object.keys(changes).length && !deltaX && !deltaY) return { error: "No supported changes were supplied." };
       api.updateScene({
-        elements: current.map((element) => selectedIds.has(element.id) ? { ...element, ...changes, version: (element.version || 0) + 1 } : element)
+        elements: current.map((element) => selectedIds.has(element.id) ? { ...element, ...changes, x: element.x + deltaX, y: element.y + deltaY, version: (element.version || 0) + 1 } : element)
       });
       return { updated: selectedIds.size, changes };
     }
@@ -309,7 +309,7 @@ async function streamCompletion(
 
 function App() {
   const [sessions, setSessions] = useState<Session[]>(loadSessions);
-  const [activeId, setActiveId] = useState(() => loadSessions()[0]?.id || "");
+  const [activeId, setActiveId] = useState("");
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [selectedModel, setSelectedModel] = useState(readModelPreference);
   const [providerConfigured, setProviderConfigured] = useState(false);
@@ -326,6 +326,12 @@ function App() {
   const lastSceneRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activeSession = sessions.find((session) => session.id === activeId) || sessions[0];
+
+  useEffect(() => {
+    if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) {
+      setActiveId(sessions[0].id);
+    }
+  }, [activeId, sessions]);
 
   const updateSession = useCallback((id: string, updater: (session: Session) => Session) => {
     setSessions((previous) => previous.map((session) => session.id === id ? updater(session) : session));
@@ -464,7 +470,7 @@ function App() {
     updateSession(currentId, (session) => ({
       ...session,
       updatedAt: Date.now(),
-      messages: [...session.messages, { role: "user", content: prompt }],
+      messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
       history
     }));
 
@@ -475,11 +481,12 @@ function App() {
         let calls: ToolCall[] = [];
         await streamCompletion(history, selectedModel || "openai/gpt-4o-mini", controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
+            const previousText = responseText;
             responseText += message.text;
             updateSession(currentId, (session) => {
               const next = [...session.messages];
               const last = next[next.length - 1];
-              if (last?.role === "assistant" && last.content.endsWith("…")) {
+              if (last?.role === "assistant" && (last.content === "…" || last.content === previousText)) {
                 next[next.length - 1] = { role: "assistant", content: responseText };
               } else {
                 next.push({ role: "assistant", content: responseText });
@@ -495,7 +502,16 @@ function App() {
 
         if (controller.signal.aborted) return;
         if (!calls.length) {
-          if (responseText) history.push({ role: "assistant", content: responseText });
+          if (responseText) {
+            history.push({ role: "assistant", content: responseText });
+          } else {
+            updateSession(currentId, (session) => ({
+              ...session,
+              messages: session.messages.filter((message, index) =>
+                !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
+              )
+            }));
+          }
           completed = true;
           break;
         }
