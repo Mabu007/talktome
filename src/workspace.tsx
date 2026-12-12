@@ -1157,7 +1157,7 @@ function App() {
                   </div>
                 </div>
               )}
-              {(activeSession?.messages || []).map((message, index) => (
+              {(activeSession?.messages || []).map((message: DisplayMessage, index: number) => (
                 <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
                   <div className="message-role">{message.role === "user" ? "YOU" : "TALKToME"}</div>
                   <div className="message-text">{message.content}</div>
