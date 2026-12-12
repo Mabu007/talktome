@@ -253,7 +253,7 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
 async function handleModels(response: ServerResponse): Promise<void> {
   try {
     const upstream = await fetch(
-      "https://openrouter.ai/api/v1/models?supported_parameters=tools&sort=most-popular",
+      "https://openrouter.ai/api/v1/models?supported_parameters=tools%2Ctool_choice&sort=most-popular",
       { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(12000) }
     );
     if (!upstream.ok) throw new Error("OpenRouter model catalogue returned " + upstream.status + ".");
