@@ -8,6 +8,7 @@ TalkToMe is an AI-native infinite workspace built around one shared Excalidraw b
 - Semantic nodes represent chats, projects and learning threads; each keeps its own conversation and model context.
 - Nodes can be hidden, restored, deleted, connected and grouped without creating separate boards or chat sessions.
 - Connected nodes show graph edges on the canvas; selecting a node switches the active assistant context.
+- Each assistant request receives a bounded graph snapshot with node titles, kinds, groups, links and recent excerpts, so the agent can reason across related threads while maintaining the selected node's conversation history.
 - Existing local workspaces are migrated into nodes on the shared board the first time the updated app opens.
 - Drawing tools live in the application header and use Excalidraw's imperative API.
 - Workspace backgrounds: grid, dots or blank white.
