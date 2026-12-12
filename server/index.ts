@@ -2,15 +2,24 @@ import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
-import { getToolDefinitions, executeAllowedTool } from "./tools";
+import { getToolDefinitions } from "./tools";
 
 const port = Number(process.env.PORT || 8787);
 const distDirectory = resolve(process.cwd(), "dist");
 const maxJsonBytes = 1024 * 1024;
 const maxAudioBytes = 22 * 1024 * 1024;
+const defaultModel = process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
 
-type Message = { role: "user" | "assistant"; content: string };
-type ToolCall = { id: string; name: string; arguments: string };
+type Message = {
+  role: "user" | "assistant" | "tool";
+  content: string | null;
+  tool_call_id?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }>;
+};
 
 function sendJson(response: ServerResponse, status: number, payload: unknown): void {
   if (response.headersSent || response.writableEnded) return;
@@ -35,14 +44,54 @@ async function readBody(request: IncomingMessage, maxBytes: number): Promise<Buf
 }
 
 function safeMessages(value: unknown): Message[] {
-  if (!Array.isArray(value) || value.length === 0) throw new Error("messages must be a non-empty array.");
-  return value.slice(-30).map((item) => {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error("messages must be a non-empty array.");
+  }
+  return value.slice(-50).map((item) => {
     if (!item || typeof item !== "object") throw new Error("Invalid message.");
     const message = item as Record<string, unknown>;
-    if (message.role !== "user" && message.role !== "assistant") throw new Error("Invalid message role.");
-    if (typeof message.content !== "string") throw new Error("Message content must be text.");
-    if (message.content.length > 8000) throw new Error("A message is too long.");
-    return { role: message.role, content: message.content };
+    if (!["user", "assistant", "tool"].includes(String(message.role))) {
+      throw new Error("Invalid message role.");
+    }
+    if (message.content !== null && typeof message.content !== "string") {
+      throw new Error("Message content must be text or null.");
+    }
+    const content = typeof message.content === "string" ? message.content : null;
+    if ((content || "").length > 16000) throw new Error("A message is too long.");
+
+    const safe: Message = {
+      role: message.role as Message["role"],
+      content
+    };
+
+    if (message.role === "tool") {
+      if (typeof message.tool_call_id !== "string" || message.tool_call_id.length > 200) {
+        throw new Error("A tool result is missing its tool_call_id.");
+      }
+      safe.tool_call_id = message.tool_call_id;
+    }
+
+    if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
+      safe.tool_calls = message.tool_calls.slice(0, 8).map((call) => {
+        if (!call || typeof call !== "object") throw new Error("Invalid tool call.");
+        const item = call as Record<string, unknown>;
+        const fn = item.function as Record<string, unknown> | undefined;
+        if (typeof item.id !== "string" || typeof fn?.name !== "string" ||
+            typeof fn.arguments !== "string") {
+          throw new Error("Invalid tool call structure.");
+        }
+        return {
+          id: item.id.slice(0, 200),
+          type: "function" as const,
+          function: {
+            name: fn.name.slice(0, 100),
+            arguments: fn.arguments.slice(0, 10000)
+          }
+        };
+      });
+    }
+
+    return safe;
   });
 }
 
@@ -70,7 +119,7 @@ async function* readUpstreamEvents(response: Response): AsyncGenerator<Record<st
       try {
         yield JSON.parse(data) as Record<string, unknown>;
       } catch {
-        // Ignore non-JSON keepalive frames from compatible providers.
+        // Ignore provider keepalive frames.
       }
     }
   }
@@ -81,91 +130,27 @@ async function* readUpstreamEvents(response: Response): AsyncGenerator<Record<st
       try {
         yield JSON.parse(data) as Record<string, unknown>;
       } catch {
-        // The final frame may be a provider-specific trailer.
+        // Ignore incomplete provider trailers.
       }
     }
   }
-}
-
-async function callLanguageModel(
-  messages: Array<Record<string, unknown>>,
-  signal: AbortSignal,
-  response: ServerResponse
-): Promise<ToolCall[]> {
-  const baseUrl = (process.env.LLM_BASE_URL || "").replace(/\/+$/, "");
-  const apiKey = process.env.LLM_API_KEY || "";
-  const model = process.env.LLM_MODEL || "";
-  if (!baseUrl || !apiKey || !model) {
-    throw new Error("Configure LLM_BASE_URL, LLM_API_KEY and LLM_MODEL in .env.");
-  }
-
-  const endpoint = baseUrl.endsWith("/chat/completions")
-    ? baseUrl
-    : baseUrl + "/chat/completions";
-  const systemPrompt = process.env.AGENT_SYSTEM_PROMPT ||
-    "You are TalkToMe, a warm, emotionally intelligent voice companion. Speak like a thoughtful person, not a help-desk script. Keep spoken answers concise and natural. Ask one useful follow-up at a time. Avoid markdown tables, bullet lists, stage directions and long monologues unless asked. Be honest about uncertainty. You may use get_local_time when current local time matters. Never claim to have executed actions you did not execute.";
-
-  const upstream = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Authorization": "Bearer " + apiKey,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      model,
-      stream: true,
-      temperature: 0.65,
-      max_tokens: 420,
-      messages: [{ role: "system", content: systemPrompt }, ...messages],
-      tools: getToolDefinitions(),
-      tool_choice: "auto",
-      parallel_tool_calls: false
-    }),
-    signal
-  });
-
-  if (!upstream.ok) {
-    const detail = (await upstream.text()).slice(0, 1200);
-    throw new Error("LLM provider returned " + upstream.status + ": " + detail);
-  }
-
-  const toolCalls = new Map<number, ToolCall>();
-  for await (const frame of readUpstreamEvents(upstream)) {
-    const choices = frame.choices as Array<Record<string, unknown>> | undefined;
-    const delta = choices?.[0]?.delta as Record<string, unknown> | undefined;
-    if (!delta) continue;
-
-    if (typeof delta.content === "string" && delta.content) {
-      emitSse(response, { type: "delta", text: delta.content });
-    }
-
-    const calls = delta.tool_calls as Array<Record<string, unknown>> | undefined;
-    if (calls) {
-      for (const call of calls) {
-        const index = Number(call.index || 0);
-        const existing = toolCalls.get(index) || { id: "", name: "", arguments: "" };
-        if (typeof call.id === "string") existing.id = call.id;
-        const fn = call.function as Record<string, unknown> | undefined;
-        if (typeof fn?.name === "string") existing.name += fn.name;
-        if (typeof fn?.arguments === "string") existing.arguments += fn.arguments;
-        toolCalls.set(index, existing);
-      }
-    }
-  }
-  return Array.from(toolCalls.values()).filter((call) => call.name.length > 0);
 }
 
 async function handleChat(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  if (!process.env.LLM_BASE_URL || !process.env.LLM_API_KEY || !process.env.LLM_MODEL) {
+  const apiKey = process.env.OPENROUTER_API_KEY || "";
+  if (!apiKey) {
     sendJson(response, 503, {
-      error: "The language model is not configured. Add LLM_BASE_URL, LLM_API_KEY and LLM_MODEL to .env."
+      error: "OpenRouter is not configured. Add OPENROUTER_API_KEY to your server environment."
     });
     return;
   }
 
-  let payload: { messages?: unknown };
+  let payload: { messages?: unknown; model?: unknown };
   try {
-    payload = JSON.parse((await readBody(request, maxJsonBytes)).toString("utf8")) as { messages?: unknown };
+    payload = JSON.parse((await readBody(request, maxJsonBytes)).toString("utf8")) as {
+      messages?: unknown;
+      model?: unknown;
+    };
   } catch (error) {
     sendJson(response, 400, { error: error instanceof Error ? error.message : "Invalid request body." });
     return;
@@ -178,6 +163,11 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
     sendJson(response, 400, { error: error instanceof Error ? error.message : "Invalid messages." });
     return;
   }
+
+  const requestedModel = typeof payload.model === "string" ? payload.model.trim() : "";
+  const model = requestedModel && /^[a-zA-Z0-9._:/-]{2,180}$/.test(requestedModel)
+    ? requestedModel
+    : defaultModel;
 
   response.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
@@ -192,37 +182,64 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
   });
 
   try {
-    let conversation: Array<Record<string, unknown>> = messages.map((message) => ({
-      role: message.role,
-      content: message.content
-    }));
+    const systemPrompt = process.env.AGENT_SYSTEM_PROMPT ||
+      "You are TalkToMe, an intelligent assistant inside a visual workspace. Help the user learn, reason, plan and complete tasks. The whiteboard is a first-class part of the workspace: when the user asks you to draw, explain visually, map a process, create a diagram, organise ideas or modify the board, use the available board tools. Inspect the board before modifying existing work. Use clear layouts, concise labels, sensible spacing and connected arrows. Do not claim to have changed the board unless a tool call succeeded. Explain your work briefly after using tools. You are useful and conversational, not an imitation of a human. You can answer normally without drawing when visuals add no value. You have access only to the tools listed in this request.";
+    const upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": "Bearer " + apiKey,
+        "Content-Type": "application/json",
+        "HTTP-Referer": process.env.APP_URL || "http://localhost:5173",
+        "X-Title": "TalkToMe Workspace"
+      },
+      body: JSON.stringify({
+        model,
+        stream: true,
+        temperature: 0.45,
+        max_tokens: 1800,
+        messages: [{ role: "system", content: systemPrompt }, ...messages],
+        tools: getToolDefinitions(),
+        tool_choice: "auto",
+        parallel_tool_calls: false
+      }),
+      signal: controller.signal
+    });
 
-    for (let round = 0; round < 3; round += 1) {
-      const calls = await callLanguageModel(conversation, controller.signal, response);
-      if (controller.signal.aborted) return;
-      if (!calls.length) break;
+    if (!upstream.ok) {
+      const detail = (await upstream.text()).slice(0, 1200);
+      throw new Error("OpenRouter returned " + upstream.status + ": " + detail);
+    }
 
-      conversation.push({
-        role: "assistant",
-        content: null,
-        tool_calls: calls.map((call) => ({
-          id: call.id,
-          type: "function",
-          function: { name: call.name, arguments: call.arguments }
-        }))
-      });
+    const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+    for await (const frame of readUpstreamEvents(upstream)) {
+      const choices = frame.choices as Array<Record<string, unknown>> | undefined;
+      const delta = choices?.[0]?.delta as Record<string, unknown> | undefined;
+      if (!delta) continue;
 
-      for (const call of calls) {
-        emitSse(response, { type: "tool", name: call.name });
-        const result = await executeAllowedTool(call.name, call.arguments);
-        conversation.push({ role: "tool", tool_call_id: call.id, content: result });
+      if (typeof delta.content === "string" && delta.content) {
+        emitSse(response, { type: "delta", text: delta.content });
+      }
+
+      const calls = delta.tool_calls as Array<Record<string, unknown>> | undefined;
+      if (calls) {
+        for (const call of calls) {
+          const index = Number(call.index || 0);
+          const existing = toolCalls.get(index) || { id: "", name: "", arguments: "" };
+          if (typeof call.id === "string") existing.id = call.id;
+          const fn = call.function as Record<string, unknown> | undefined;
+          if (typeof fn?.name === "string") existing.name += fn.name;
+          if (typeof fn?.arguments === "string") existing.arguments += fn.arguments;
+          toolCalls.set(index, existing);
+        }
       }
     }
 
-    if (!controller.signal.aborted) {
-      emitSse(response, { type: "done" });
-      response.end();
+    const completedCalls = Array.from(toolCalls.values()).filter((call) => call.id && call.name);
+    if (completedCalls.length) {
+      emitSse(response, { type: "tool_calls", calls: completedCalls });
     }
+    emitSse(response, { type: "done" });
+    response.end();
   } catch (error) {
     if (controller.signal.aborted) return;
     emitSse(response, {
@@ -230,6 +247,41 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
       message: error instanceof Error ? error.message : "The assistant request failed."
     });
     response.end();
+  }
+}
+
+async function handleModels(response: ServerResponse): Promise<void> {
+  try {
+    const upstream = await fetch(
+      "https://openrouter.ai/api/v1/models?supported_parameters=tools&sort=pricing-low-to-high",
+      { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(12000) }
+    );
+    if (!upstream.ok) throw new Error("OpenRouter model catalogue returned " + upstream.status + ".");
+    const result = await upstream.json() as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        context_length?: number;
+        description?: string;
+        pricing?: { prompt?: string; completion?: string };
+        supported_parameters?: string[];
+      }>;
+    };
+    const models = (result.data || [])
+      .filter((item) => typeof item.id === "string")
+      .slice(0, 160)
+      .map((item) => ({
+        id: item.id,
+        name: item.name || item.id,
+        contextLength: item.context_length || null,
+        promptPrice: item.pricing?.prompt || null,
+        completionPrice: item.pricing?.completion || null
+      }));
+    sendJson(response, 200, { models });
+  } catch (error) {
+    sendJson(response, 502, {
+      error: error instanceof Error ? error.message : "Unable to load OpenRouter models."
+    });
   }
 }
 
@@ -252,7 +304,6 @@ async function handleTranscription(request: IncomingMessage, response: ServerRes
     const form = new FormData();
     form.set("model", model);
     form.set("file", new Blob([new Uint8Array(audio)], { type: contentType }), "voice-input.webm");
-
     const upstream = await fetch(endpoint, {
       method: "POST",
       headers: { "Authorization": "Bearer " + apiKey },
@@ -311,10 +362,7 @@ async function serveStatic(pathname: string, response: ServerResponse): Promise<
     if (!extname(decoded)) {
       try {
         const contents = await readFile(join(distDirectory, "index.html"));
-        response.writeHead(200, {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-cache"
-        });
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
         response.end(contents);
       } catch {
         sendJson(response, 404, { error: "Build the frontend first with npm run build." });
@@ -327,6 +375,7 @@ async function serveStatic(pathname: string, response: ServerResponse): Promise<
 
 export function handleRequest(request: IncomingMessage, response: ServerResponse): void {
   const url = new URL(request.url || "/", "http://localhost");
+
   if (request.method === "GET" && url.pathname === "/api/health") {
     const memory = process.memoryUsage();
     sendJson(response, 200, {
@@ -337,26 +386,37 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
     });
     return;
   }
+
   if (request.method === "GET" && url.pathname === "/api/config") {
     sendJson(response, 200, {
-      llmConfigured: Boolean(process.env.LLM_BASE_URL && process.env.LLM_API_KEY && process.env.LLM_MODEL),
-      model: process.env.LLM_MODEL || "not configured",
+      llmConfigured: Boolean(process.env.OPENROUTER_API_KEY),
+      provider: "OpenRouter",
+      model: defaultModel,
       sttConfigured: Boolean(process.env.STT_BASE_URL && process.env.STT_API_KEY && process.env.STT_MODEL)
     });
     return;
   }
+
+  if (request.method === "GET" && url.pathname === "/api/models") {
+    void handleModels(response);
+    return;
+  }
+
   if (request.method === "POST" && url.pathname === "/api/chat") {
     void handleChat(request, response);
     return;
   }
+
   if (request.method === "POST" && url.pathname === "/api/transcribe") {
     void handleTranscription(request, response);
     return;
   }
+
   if (request.method === "GET") {
     void serveStatic(url.pathname, response);
     return;
   }
+
   sendJson(response, 405, { error: "Method not allowed" });
 }
 

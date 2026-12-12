@@ -1,63 +1,158 @@
-export interface AgentTool {
+export interface AgentToolDefinition {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  execute: (input: Record<string, unknown>) => Promise<unknown>;
 }
 
-const tools = new Map<string, AgentTool>();
+const string = { type: "string" };
+const number = { type: "number" };
 
-tools.set("get_local_time", {
-  name: "get_local_time",
-  description: "Get the current local date and time for the configured application timezone.",
-  parameters: {
-    type: "object",
-    properties: {},
-    additionalProperties: false
+const tools: AgentToolDefinition[] = [
+  {
+    name: "board_create_text",
+    description: "Write a text label or explanation onto the whiteboard. Use this for headings, definitions, notes and labels. Coordinates are canvas pixels.",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Text to place on the board." },
+        x: { type: "number", description: "Horizontal canvas coordinate." },
+        y: { type: "number", description: "Vertical canvas coordinate." },
+        fontSize: { type: "number", description: "Font size in pixels. Default 24." },
+        color: { type: "string", description: "Optional text color in hex." }
+      },
+      required: ["text", "x", "y"],
+      additionalProperties: false
+    }
   },
-  execute: async () => {
-    const timeZone = process.env.APP_TIME_ZONE || "Africa/Johannesburg";
-    const now = new Date();
-    return {
-      timeZone,
-      iso: now.toISOString(),
-      local: new Intl.DateTimeFormat("en-ZA", {
-        timeZone,
-        dateStyle: "full",
-        timeStyle: "long"
-      }).format(now)
-    };
+  {
+    name: "board_create_shape",
+    description: "Create a rectangle, ellipse, diamond, or sticky note on the whiteboard. Add a label when the shape should contain text.",
+    parameters: {
+      type: "object",
+      properties: {
+        shape: { type: "string", enum: ["rectangle", "ellipse", "diamond", "sticky_note"] },
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        label: string,
+        strokeColor: string,
+        backgroundColor: string
+      },
+      required: ["shape", "x", "y"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "board_create_arrow",
+    description: "Draw an arrow between two points. Use it to show sequence, cause, direction or relationships.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        label: string,
+        strokeColor: string
+      },
+      required: ["x", "y", "width", "height"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "board_create_flowchart",
+    description: "Create a connected flowchart or concept map. Supply positioned nodes and edges that connect node IDs. Prefer readable spacing and short labels.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        nodes: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: string,
+              label: string,
+              shape: { type: "string", enum: ["rectangle", "ellipse", "diamond", "sticky_note"] },
+              x: number,
+              y: number,
+              width: number,
+              height: number,
+              backgroundColor: string,
+              strokeColor: string
+            },
+            required: ["id", "label", "x", "y"],
+            additionalProperties: false
+          }
+        },
+        edges: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              from: string,
+              to: string,
+              label: string
+            },
+            required: ["from", "to"],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ["nodes", "edges"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "board_update_selected",
+    description: "Move or restyle the currently selected whiteboard elements. Only supplied properties are changed.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: number,
+        y: number,
+        strokeColor: string,
+        backgroundColor: string,
+        opacity: number
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "board_delete_selected",
+    description: "Delete the currently selected whiteboard elements.",
+    parameters: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "board_clear",
+    description: "Clear every element from the current whiteboard. Only use when the user clearly asks to clear or start over.",
+    parameters: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "board_zoom_to_fit",
+    description: "Zoom and pan the whiteboard so its existing content fits into view.",
+    parameters: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "board_get_summary",
+    description: "Inspect the current whiteboard and return a compact summary of the existing objects. Use before editing or extending existing content.",
+    parameters: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "get_local_time",
+    description: "Get the current local date and time in the application's configured timezone.",
+    parameters: { type: "object", properties: {}, additionalProperties: false }
   }
-});
+];
 
 export function getToolDefinitions() {
-  return Array.from(tools.values()).map((tool) => ({
-    type: "function",
+  return tools.map((tool) => ({
+    type: "function" as const,
     function: {
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters
     }
   }));
-}
-
-export async function executeAllowedTool(name: string, rawArguments: string): Promise<string> {
-  const tool = tools.get(name);
-  if (!tool) return JSON.stringify({ error: "Tool is not permitted." });
-
-  let args: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(rawArguments || "{}") as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      args = parsed as Record<string, unknown>;
-    }
-  } catch {
-    return JSON.stringify({ error: "Tool arguments were not valid JSON." });
-  }
-
-  try {
-    return JSON.stringify(await tool.execute(args));
-  } catch {
-    return JSON.stringify({ error: "The tool failed." });
-  }
 }
