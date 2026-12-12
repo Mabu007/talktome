@@ -388,6 +388,7 @@ function App() {
   const abortRef = useRef<AbortController | null>(null);
   const persistTimer = useRef<number | null>(null);
   const lastSceneRef = useRef<any>(null);
+  const lastCanvasChangeRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -442,8 +443,11 @@ function App() {
   }, [activeId, sessions, setActiveId]);
 
   useEffect(() => {
-    try { localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace)); setStatus("Saved locally"); }
-    catch { setStatus("Storage full"); }
+    try {
+      localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
+    } catch {
+      setStatus("Storage full");
+    }
   }, [workspace]);
 
   useEffect(() => {
@@ -577,9 +581,24 @@ function App() {
 
   const onCanvasChange = useCallback((elements: any[], appState: any, files: Record<string, any>) => {
     if (!activeSession) return;
-    setActiveTool(String(appState.activeTool?.type || "selection"));
+
+    const nextTool = String(appState.activeTool?.type || "selection");
+    setActiveTool((current) => current === nextTool ? current : nextTool);
+
     const zoom = typeof appState.zoom === "number" ? appState.zoom : Number(appState.zoom?.value) || 1;
-    setViewTransform({ scrollX: Number(appState.scrollX) || 0, scrollY: Number(appState.scrollY) || 0, zoom });
+    const nextViewport = {
+      scrollX: Number(appState.scrollX) || 0,
+      scrollY: Number(appState.scrollY) || 0,
+      zoom
+    };
+    setViewTransform((current) =>
+      current.scrollX === nextViewport.scrollX &&
+      current.scrollY === nextViewport.scrollY &&
+      current.zoom === nextViewport.zoom
+        ? current
+        : nextViewport
+    );
+
     const safeAppState = {
       viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent",
       currentItemStrokeColor: appState.currentItemStrokeColor,
@@ -593,12 +612,26 @@ function App() {
       scrollY: appState.scrollY,
       zoom: appState.zoom
     };
+    const nextBoard = { elements, appState: safeAppState, files };
+    const signature = JSON.stringify(nextBoard);
+
+    // Excalidraw may notify again after parent renders or updateScene; identical snapshots
+    // must not schedule another workspace write and trigger a render cycle.
+    if (signature === lastCanvasChangeRef.current) return;
+    lastCanvasChangeRef.current = signature;
+
     if (persistTimer.current) window.clearTimeout(persistTimer.current);
     setStatus("Saving…");
-    persistTimer.current = window.setTimeout(() => setWorkspace((previous) => ({
-      ...previous, board: { elements, appState: safeAppState, files },
-      nodes: previous.nodes.map((node) => node.id === activeSession.id ? { ...node, updatedAt: Date.now() } : node)
-    })), 450);
+    persistTimer.current = window.setTimeout(() => setWorkspace((previous) => {
+      if (JSON.stringify(previous.board) === signature) return previous;
+      return {
+        ...previous,
+        board: nextBoard,
+        nodes: previous.nodes.map((node) => node.id === activeSession.id
+          ? { ...node, updatedAt: Date.now() }
+          : node)
+      };
+    }), 450);
   }, [activeSession?.id, backgroundMode]);
 
   const addActivityMessage = (text: string) => {
