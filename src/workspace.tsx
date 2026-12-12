@@ -118,6 +118,8 @@ function Icon({ name }: { name: string }) {
     board: <><rect x="3" y="4" width="18" height="15" rx="2"/><path d="M8 22h8m-4-3v3"/></>,
     arrow: <><path d="M5 12h14m-6-6 6 6-6 6"/></>,
     square: <rect x="4" y="4" width="16" height="16" rx="1.5"/>,
+    cursor: <><path d="m5 3 14 12-7 1-3 6L5 3Z"/><path d="m12 16 3 5"/></>,
+    text: <><path d="M4 6V4h16v2M12 4v16m-3 0h6"/></>,
     diamond: <path d="m12 3 9 9-9 9-9-9 9-9Z"/>,
     circle: <circle cx="12" cy="12" r="8.5"/>,
     line: <path d="M4 20 20 4"/>,
@@ -523,6 +525,7 @@ function App() {
 
   const onCanvasChange = useCallback((elements: any[], appState: any, files: Record<string, any>) => {
     if (!activeSession) return;
+    setActiveTool(String(appState.activeTool?.type || "selection"));
     const safeAppState = {
       viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent",
       currentItemStrokeColor: appState.currentItemStrokeColor,
@@ -547,7 +550,7 @@ function App() {
         files
       }));
     }, 500);
-  }, [activeSession?.id, updateSession]);
+  }, [activeSession?.id, backgroundMode, updateSession]);
 
   const addActivityMessage = (text: string) => {
     if (!activeSession) return;
