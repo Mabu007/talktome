@@ -1,96 +1,46 @@
 # TalkToMe Workspace
 
-TalkToMe is an AI-native workspace built around a full-screen Excalidraw whiteboard. The assistant can create and modify canvas content through structured OpenRouter tool calls. The interaction surface is designed to grow into a voice-, gesture-, browser- and app-controlled workspace.
+TalkToMe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
 
 ## Current workspace
 
-- Full-screen Excalidraw canvas with a custom horizontal drawing toolbar.
-- Native Excalidraw menu, library, export and save controls hidden from the workspace.
-- Workspace background selector: grid, dots or clean white.
+- One continuous infinite canvas shared by every node.
+- Semantic nodes represent chats, projects and learning threads; each keeps its own conversation and model context.
+- Nodes can be hidden, restored, deleted, connected and grouped without creating separate boards or chat sessions.
+- Connected nodes show graph edges on the canvas; selecting a node switches the active assistant context.
+- Existing local workspaces are migrated into nodes on the shared board the first time the updated app opens.
+- Drawing tools live in the application header and use Excalidraw's imperative API.
+- Workspace backgrounds: grid, dots or blank white.
 - Chat and Voice interaction modes, with Voice selected by default.
-- Chat opens the conversation and text composer; Voice presents a microphone control and uses the retained browser speech-recognition/Kokoro voice modules.
-- Profile popover containing OpenRouter settings and local workspace sessions.
-- OpenRouter model catalogue filtered to models that advertise tool-calling support.
-- Model selection persisted per browser; the OpenRouter key remains on the server.
-- Agent tools for text, shapes, sticky notes, arrows, flowcharts, selection edits, deletion, clearing, board summaries and zoom-to-fit.
-- Local sessions with independent canvas scenes and conversation histories.
-- Autosaved canvas and session state in the browser.
+- Profile popover contains OpenRouter settings and node management.
+- OpenRouter key remains server-side; the browser stores node and board state locally.
 - React + TypeScript + Vite + Node.
 
 ## Run locally
 
 Requirements: Node.js 20.11 or newer.
 
-1. Copy the environment example:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-2. Add an OpenRouter key to `.env`:
-
-   ```env
-   OPENROUTER_API_KEY=your_key
-   OPENROUTER_MODEL=openai/gpt-4o-mini
-   ```
-
-3. Install and start:
-
-   ```bash
-   npm install
-   npm run dev
-   ```
-
-4. Open http://localhost:5173.
-
-For production-style local serving:
-
 ```bash
-npm run build
-npm start
+cp .env.example .env
+# Add OPENROUTER_API_KEY and OPENROUTER_MODEL to .env
+npm install
+npm run dev
 ```
 
-The Node server serves the built application at http://localhost:8787.
+Open http://localhost:5173. For production-style local serving, run `npm run build && npm start`.
 
-## OpenRouter model selection
+## Semantic node model
 
-OpenRouter supplies the model catalogue at `/api/models`. It is filtered to models that advertise support for tool calling and tool-choice support. Select a model from Profile → Settings. The selection is stored in the browser; the provider key remains in the server environment.
+The board is a single shared scene. A node owns its conversation history and metadata (kind, title, position, visibility, group and connections), not a separate drawing surface. Hide removes a node card from view; delete removes the semantic thread and its links while leaving drawn board content intact. Existing local workspaces are migrated by combining their canvas elements onto one board and retaining their chat histories as nodes.
 
-Set `OPENROUTER_API_KEY` in the local `.env` file or your deployment's server-side environment variables. Do not expose it through a `VITE_` variable or commit it to Git.
+Future iterations can add typed relationships, nested/group summaries, references between nodes in model context, and agent-authored node creation.
 
-## Agent canvas tools
+## Agent tools
 
-The server publishes OpenAI-compatible tool definitions to OpenRouter. The browser executes approved canvas tools against the active Excalidraw API and returns the result to the model. The LLM cannot execute arbitrary JavaScript or call arbitrary browser APIs.
+The server publishes OpenAI-compatible tools to OpenRouter. The browser executes approved canvas operations against the active Excalidraw API. Current tools include text, shape, arrow and flowchart creation; editing/deleting selected elements; clear, zoom-to-fit, board summary and local time.
 
-Current tool names:
+## Deployment and voice
 
-- `board_create_text`
-- `board_create_shape`
-- `board_create_arrow`
-- `board_create_flowchart`
-- `board_update_selected`
-- `board_delete_selected`
-- `board_clear`
-- `board_zoom_to_fit`
-- `board_get_summary`
-- `get_local_time`
+Set `OPENROUTER_API_KEY` as a server-side Vercel environment variable. Add authentication, per-user rate limits, quotas and durable storage before opening the service to untrusted users.
 
-Add future browser, gesture and connected-app tools through the same function-calling boundary. Keep each tool's schema, permission checks and client/server execution location explicit.
-
-## Deployment
-
-The Vercel project must have `OPENROUTER_API_KEY` configured as a server-side environment variable for Preview and Production environments. The existing Vercel API catch-all forwards requests to the Node request handler.
-
-For a public deployment, add user authentication, per-user rate limiting, quotas and durable session storage before allowing untrusted visitors to spend the server's OpenRouter balance.
-
-## Voice mode
-
-Voice mode is selected by default. The microphone starts only after the user presses the mic control. Speech recognition uses the browser speech-recognition implementation, and speech output loads the retained Kokoro module on demand with a browser speech-synthesis fallback. These browser features vary by device and browser.
-
-## Commands
-
-- `npm run dev` — start Vite and the Node API.
-- `npm run check` — run TypeScript validation.
-- `npm test` — run existing unit tests.
-- `npm run build` — type-check and build the frontend.
-- `npm start` — serve `dist` from the Node backend.
+Voice mode is selected by default. The microphone starts only after the user presses its control. Speech recognition uses browser speech recognition; speech output loads Kokoro on demand with browser speech-synthesis fallback.
