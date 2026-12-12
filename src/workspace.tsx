@@ -24,15 +24,15 @@ type LlmMessage = {
   tool_call_id?: string;
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 };
+type NodeKind = "project" | "chat" | "learning";
 type Session = {
-  id: string;
-  title: string;
-  updatedAt: number;
-  elements: any[];
-  appState: Record<string, any>;
-  files: Record<string, any>;
-  messages: DisplayMessage[];
-  history: LlmMessage[];
+  id: string; title: string; kind: NodeKind; updatedAt: number;
+  x: number; y: number; hidden: boolean; groupId: string | null; connections: string[];
+  messages: DisplayMessage[]; history: LlmMessage[];
+};
+type WorkspaceData = {
+  id: string; activeNodeId: string; nodes: Session[];
+  board: { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
 };
 type OpenRouterModel = {
   id: string;
@@ -44,6 +44,7 @@ type OpenRouterModel = {
 type ToolCall = { id: string; name: string; arguments: string };
 
 const SESSION_KEY = "talktome.workspace.sessions.v1";
+const WORKSPACE_KEY = "talktome.workspace.graph.v1";
 const MODEL_KEY = "talktome.workspace.model.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
 
@@ -60,37 +61,49 @@ function readBackgroundPreference(): BackgroundMode {
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
-function makeSession(title = "Untitled board"): Session {
-  return {
-    id: crypto.randomUUID(),
-    title,
-    updatedAt: Date.now(),
-    elements: [],
-    appState: {},
-    files: {},
-    messages: [],
-    history: []
-  };
+function makeSession(title = "New chat", kind: NodeKind = "chat", x = 160, y = 160): Session {
+  return { id: crypto.randomUUID(), title, kind, updatedAt: Date.now(), x, y, hidden: false, groupId: null, connections: [], messages: [], history: [] };
 }
-
-function loadSessions(): Session[] {
+function loadWorkspace(): WorkspaceData {
   try {
-    const parsed = JSON.parse(localStorage.getItem(SESSION_KEY) || "[]");
-    if (Array.isArray(parsed) && parsed.length) {
-      return parsed.map((item: Partial<Session>) => ({
-        ...makeSession(),
+    const saved = JSON.parse(localStorage.getItem(WORKSPACE_KEY) || "null");
+    if (saved && Array.isArray(saved.nodes) && saved.board) {
+      const nodes = saved.nodes.map((item: Partial<Session>, index: number) => ({
+        ...makeSession(item.title || `Node ${index + 1}`, item.kind === "project" || item.kind === "learning" ? item.kind : "chat"),
         ...item,
-        elements: Array.isArray(item.elements) ? item.elements : [],
-        appState: item.appState && typeof item.appState === "object" ? item.appState : {},
-        files: item.files && typeof item.files === "object" ? item.files : {},
-        messages: Array.isArray(item.messages) ? item.messages : [],
-        history: Array.isArray(item.history) ? item.history : []
+        kind: item.kind === "project" || item.kind === "learning" ? item.kind : "chat",
+        x: Number.isFinite(item.x) ? Number(item.x) : 160 + (index % 3) * 340,
+        y: Number.isFinite(item.y) ? Number(item.y) : 150 + Math.floor(index / 3) * 230,
+        hidden: Boolean(item.hidden), groupId: typeof item.groupId === "string" ? item.groupId : null,
+        connections: Array.isArray(item.connections) ? item.connections : [],
+        messages: Array.isArray(item.messages) ? item.messages : [], history: Array.isArray(item.history) ? item.history : []
       })) as Session[];
+      const first = nodes[0] || makeSession("Start here");
+      return {
+        id: saved.id || crypto.randomUUID(),
+        activeNodeId: nodes.some((node) => node.id === saved.activeNodeId) ? saved.activeNodeId : first.id,
+        nodes: nodes.length ? nodes : [first],
+        board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [], appState: saved.board.appState || {}, files: saved.board.files || {} }
+      };
     }
-  } catch {
-    // A corrupt local draft should not prevent the workspace from opening.
-  }
-  return [makeSession()];
+    const legacy = JSON.parse(localStorage.getItem(SESSION_KEY) || "[]");
+    if (Array.isArray(legacy) && legacy.length) {
+      const nodes = legacy.map((item: any, index: number) => {
+        const title = item.title && !String(item.title).startsWith("Untitled") ? item.title : (index ? `Conversation ${index + 1}` : "Start here");
+        const node = makeSession(title, "chat", 150 + (index % 3) * 360, 150 + Math.floor(index / 3) * 250);
+        node.id = item.id || node.id; node.updatedAt = Number(item.updatedAt) || Date.now();
+        node.messages = Array.isArray(item.messages) ? item.messages : []; node.history = Array.isArray(item.history) ? item.history : [];
+        return node;
+      });
+      const elements = legacy.flatMap((item: any, index: number) => (item.elements || []).map((element: any) => ({
+        ...element, x: (Number(element.x) || 0) + (index % 3) * 900, y: (Number(element.y) || 0) + Math.floor(index / 3) * 700
+      })));
+      const files = Object.assign({}, ...legacy.map((item: any) => item.files || {}));
+      return { id: crypto.randomUUID(), activeNodeId: nodes[0].id, nodes, board: { elements, appState: legacy[0]?.appState || {}, files } };
+    }
+  } catch { /* recover with an empty workspace */ }
+  const node = makeSession("Start here", "chat", 180, 160);
+  return { id: crypto.randomUUID(), activeNodeId: node.id, nodes: [node], board: { elements: [], appState: {}, files: {} } };
 }
 
 function readModelPreference(): string {
@@ -132,7 +145,9 @@ function Icon({ name }: { name: string }) {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
     dots: <><circle cx="5" cy="5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="19" cy="5" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="19" r="1"/><circle cx="12" cy="19" r="1"/><circle cx="19" cy="19" r="1"/></>,
     blank: <><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h10v10H7z"/></>,
-    stop: <rect x="6" y="6" width="12" height="12" rx="2"/>
+    stop: <rect x="6" y="6" width="12" height="12" rx="2"/>,
+    eye: <><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></>,
+    eyeOff: <><path d="m3 3 18 18"/><path d="M10.6 6.2A10.5 10.5 0 0 1 12 6c6.3 0 9.5 6 9.5 6a16 16 0 0 1-3.2 3.8M6.2 6.3C3.8 7.9 2.5 12 2.5 12s3.2 6 9.5 6c1.4 0 2.6-.3 3.7-.8"/></>
   };
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name] || paths.spark}</svg>;
 }
@@ -343,8 +358,9 @@ async function streamCompletion(
 }
 
 function App() {
-  const [sessions, setSessions] = useState<Session[]>(loadSessions);
-  const [activeId, setActiveId] = useState("");
+  const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
+  const sessions = workspace.nodes;
+  const activeId = workspace.activeNodeId;
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [selectedModel, setSelectedModel] = useState(readModelPreference);
   const [providerConfigured, setProviderConfigured] = useState(false);
@@ -354,8 +370,11 @@ function App() {
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>(readBackgroundPreference);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [profileTab, setProfileTab] = useState<"settings" | "sessions">("settings");
+  const [profileTab, setProfileTab] = useState<"settings" | "nodes">("settings");
   const [activeTool, setActiveTool] = useState("selection");
+  const [nodeCreateOpen, setNodeCreateOpen] = useState(false);
+  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
+  const [viewTransform, setViewTransform] = useState({ scrollX: 0, scrollY: 0, zoom: 1 });
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("Microphone off");
   const [voiceInterim, setVoiceInterim] = useState("");
@@ -371,30 +390,36 @@ function App() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const nodeCreateRef = useRef<HTMLDivElement | null>(null);
+  const pendingToolRef = useRef<string | null>(null);
   const voiceControllerRef = useRef<VoiceInputController | null>(null);
   const ttsRef = useRef<KokoroSpeechProvider | null>(null);
   const playbackRef = useRef<AudioPlaybackController | null>(null);
   const voicePromptRef = useRef<(text: string) => void>(() => undefined);
   const activeSession = sessions.find((session) => session.id === activeId) || sessions[0];
-
-  useEffect(() => {
-    if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) {
-      setActiveId(sessions[0].id);
-    }
-  }, [activeId, sessions]);
-
-  const updateSession = useCallback((id: string, updater: (session: Session) => Session) => {
-    setSessions((previous) => previous.map((session) => session.id === id ? updater(session) : session));
+  const setActiveId = useCallback((id: string) => setWorkspace((previous) => ({ ...previous, activeNodeId: id })), []);
+  const updateSession = useCallback((id: string, updater: (session: any) => any) => {
+    setWorkspace((previous) => {
+      const current = previous.nodes.find((node) => node.id === id);
+      if (!current) return previous;
+      const updated = updater({ ...current, ...previous.board });
+      return { ...previous, nodes: previous.nodes.map((node) => node.id === id ? {
+        ...node, title: typeof updated.title === "string" ? updated.title : node.title,
+        updatedAt: Number(updated.updatedAt) || Date.now(),
+        messages: Array.isArray(updated.messages) ? updated.messages : node.messages,
+        history: Array.isArray(updated.history) ? updated.history : node.history
+      } : node) };
+    });
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(sessions));
-      setStatus("Saved locally");
-    } catch {
-      setStatus("Storage full");
-    }
-  }, [sessions]);
+    if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) setActiveId(sessions[0].id);
+  }, [activeId, sessions, setActiveId]);
+
+  useEffect(() => {
+    try { localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace)); setStatus("Saved locally"); }
+    catch { setStatus("Storage full"); }
+  }, [workspace]);
 
   useEffect(() => {
     if (!activeSession) return;
@@ -452,11 +477,13 @@ function App() {
       const target = event.target as Node;
       if (!workspaceMenuRef.current?.contains(target)) setWorkspaceMenuOpen(false);
       if (!profileMenuRef.current?.contains(target)) setProfileOpen(false);
+      if (!nodeCreateRef.current?.contains(target)) setNodeCreateOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setWorkspaceMenuOpen(false);
         setProfileOpen(false);
+        setNodeCreateOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -478,14 +505,14 @@ function App() {
   useEffect(() => {
     if (!apiRef.current || !activeSession) return;
     apiRef.current.updateScene({
-      elements: activeSession.elements || [],
+      elements: workspace.board.elements || [],
       appState: {
-        ...(activeSession.appState || {}),
+        ...(workspace.board.appState || {}),
         viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
       },
-      files: activeSession.files || {}
+      files: workspace.board.files || {}
     });
-    window.setTimeout(() => apiRef.current?.scrollToContent?.(activeSession.elements || [], { fitToContent: true }), 80);
+    window.setTimeout(() => apiRef.current?.scrollToContent?.(workspace.board.elements || [], { fitToContent: true }), 80);
     lastSceneRef.current = activeSession.id;
   }, [activeId, backgroundMode]);
 
@@ -512,20 +539,22 @@ function App() {
   const onCanvasReady = useCallback((api: CanvasApi | null) => {
     apiRef.current = api;
     if (api && activeSession) {
-      api.updateScene({
-        elements: activeSession.elements || [],
-        appState: {
-          ...(activeSession.appState || {}),
-          viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
-        },
-        files: activeSession.files || {}
-      });
+      api.updateScene({ elements: workspace.board.elements || [],
+        appState: { ...(workspace.board.appState || {}), viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" },
+        files: workspace.board.files || {} });
+      if (pendingToolRef.current && api.setActiveTool) {
+        const type = pendingToolRef.current;
+        api.setActiveTool({ type, locked: !["selection", "hand", "eraser"].includes(type) });
+        pendingToolRef.current = null;
+      }
     }
   }, [activeId, backgroundMode]);
 
   const onCanvasChange = useCallback((elements: any[], appState: any, files: Record<string, any>) => {
     if (!activeSession) return;
     setActiveTool(String(appState.activeTool?.type || "selection"));
+    const zoom = typeof appState.zoom === "number" ? appState.zoom : Number(appState.zoom?.value) || 1;
+    setViewTransform({ scrollX: Number(appState.scrollX) || 0, scrollY: Number(appState.scrollY) || 0, zoom });
     const safeAppState = {
       viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent",
       currentItemStrokeColor: appState.currentItemStrokeColor,
@@ -541,16 +570,11 @@ function App() {
     };
     if (persistTimer.current) window.clearTimeout(persistTimer.current);
     setStatus("Saving…");
-    persistTimer.current = window.setTimeout(() => {
-      updateSession(activeSession.id, (session) => ({
-        ...session,
-        updatedAt: Date.now(),
-        elements,
-        appState: safeAppState,
-        files
-      }));
-    }, 500);
-  }, [activeSession?.id, backgroundMode, updateSession]);
+    persistTimer.current = window.setTimeout(() => setWorkspace((previous) => ({
+      ...previous, board: { elements, appState: safeAppState, files },
+      nodes: previous.nodes.map((node) => node.id === activeSession.id ? { ...node, updatedAt: Date.now() } : node)
+    })), 450);
+  }, [activeSession?.id, backgroundMode]);
 
   const addActivityMessage = (text: string) => {
     if (!activeSession) return;
@@ -588,6 +612,7 @@ function App() {
     ];
     updateSession(currentId, (session) => ({
       ...session,
+      title: ["New chat", "New project", "New learning", "Start here"].includes(session.title) ? prompt.replace(/\\s+/g, " ").slice(0, 42) : session.title,
       updatedAt: Date.now(),
       messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
       history
@@ -775,25 +800,59 @@ function App() {
     setNotice("Stopped.");
   }
 
-  function createSession() {
-    const session = makeSession();
-    setSessions((previous) => [session, ...previous]);
-    setActiveId(session.id);
-    setPanel(workspaceMode === "chat" ? "assistant" : null);
-    setNotice("New workspace created.");
+  function createNode(kind: NodeKind = "chat") {
+    const index = sessions.length;
+    const title = kind === "project" ? "New project" : kind === "learning" ? "New learning" : "New chat";
+    const node = makeSession(title, kind, 180 + (index % 3) * 350, 150 + Math.floor(index / 3) * 245);
+    setWorkspace((previous) => ({ ...previous, nodes: [...previous.nodes, node], activeNodeId: node.id }));
+    setNodeCreateOpen(false); setPanel(workspaceMode === "chat" ? "assistant" : null);
+    setNotice(`${kind === "learning" ? "Learning" : kind === "project" ? "Project" : "Chat"} node created.`);
   }
-
-  function deleteSession(id: string) {
-    if (sessions.length === 1) {
-      const replacement = makeSession();
-      setSessions([replacement]);
-      setActiveId(replacement.id);
-      return;
-    }
-    const remaining = sessions.filter((session) => session.id !== id);
-    setSessions(remaining);
-    if (activeId === id) setActiveId(remaining[0].id);
+  function selectNode(id: string) {
+    if (connectingFromId) { if (connectingFromId !== id) connectNodes(connectingFromId, id); else setConnectingFromId(null); return; }
+    setActiveId(id); setPanel(workspaceMode === "chat" ? "assistant" : null);
   }
+  function connectNodes(fromId: string, toId: string) {
+    if (fromId === toId) return;
+    setWorkspace((previous) => {
+      const from = previous.nodes.find((node) => node.id === fromId), to = previous.nodes.find((node) => node.id === toId);
+      if (!from || !to) return previous;
+      const groupId = from.groupId || to.groupId || crypto.randomUUID(), mergeGroups = new Set([from.groupId, to.groupId].filter(Boolean));
+      return { ...previous, nodes: previous.nodes.map((node) => {
+        const inGroup = node.id === fromId || node.id === toId || Boolean(node.groupId && mergeGroups.has(node.groupId));
+        if (!inGroup) return node;
+        return { ...node, groupId, connections: node.id === fromId ? Array.from(new Set([...node.connections, toId]))
+          : node.id === toId ? Array.from(new Set([...node.connections, fromId])) : node.connections };
+      }) };
+    });
+    setConnectingFromId(null); setActiveId(toId); setNotice("Nodes connected and grouped.");
+  }
+  function toggleNodeHidden(id: string) {
+    setWorkspace((previous) => {
+      const node = previous.nodes.find((item) => item.id === id);
+      const nextActive = node && !node.hidden && previous.activeNodeId === id
+        ? (previous.nodes.find((item) => item.id !== id && !item.hidden)?.id || id) : previous.activeNodeId;
+      return { ...previous, activeNodeId: nextActive, nodes: previous.nodes.map((item) => item.id === id ? { ...item, hidden: !item.hidden } : item) };
+    });
+  }
+  function deleteNode(id: string) {
+    setWorkspace((previous) => {
+      const remaining = previous.nodes.filter((node) => node.id !== id), nodes = remaining.length ? remaining : [makeSession("Start here", "chat", 180, 160)];
+      const ids = new Set(nodes.map((node) => node.id));
+      return { ...previous, nodes: nodes.map((node) => ({ ...node, connections: node.connections.filter((connected) => ids.has(connected)) })),
+        activeNodeId: previous.activeNodeId === id ? nodes[0].id : previous.activeNodeId };
+    });
+    if (connectingFromId === id) setConnectingFromId(null);
+    setNotice("Node deleted. Existing board content remains on the shared canvas.");
+  }
+  const activateCanvasTool = useCallback((type: string) => {
+    const api = apiRef.current;
+    if (!api?.setActiveTool) { pendingToolRef.current = type; setNotice("Connecting to the canvas tools…"); return; }
+    try {
+      api.setActiveTool({ type, locked: !["selection", "hand", "eraser"].includes(type) });
+      setActiveTool(String(api.getAppState()?.activeTool?.type || type)); setNotice("");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not activate that canvas tool."); }
+  }, []);
 
   const filteredModels = useMemo(() => {
     const query = modelSearch.trim().toLowerCase();
@@ -813,6 +872,9 @@ function App() {
     { type: "eraser", label: "Eraser", icon: "eraser" },
     { type: "hand", label: "Pan", icon: "hand" }
   ];
+  const zoom = viewTransform.zoom || 1;
+  const visibleNodes = sessions.filter((node) => !node.hidden);
+  const nodeScreenPoint = (node: Session) => ({ x: (node.x + viewTransform.scrollX + 116) * zoom, y: (node.y + viewTransform.scrollY + 70) * zoom });
 
   return (
     <main className="workspace-shell">
@@ -822,17 +884,24 @@ function App() {
           <span className="brand-name">talk<span>to</span>me</span>
         </div>
 
-        <div className="document-title">
-          <input
-            aria-label="Board title"
-            value={activeSession?.title || "Untitled board"}
-            onChange={(event) => activeSession && updateSession(activeSession.id, (session) => ({ ...session, title: event.target.value }))}
-            maxLength={80}
-          />
-          <span className="save-state"><i />{status}</span>
+        <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
+          <div className="tool-group">{toolItems.slice(0, 4).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
+          <span className="toolbar-divider"/>
+          <div className="tool-group">{toolItems.slice(4, 8).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
+          <span className="toolbar-divider"/>
+          <div className="tool-group">{toolItems.slice(8).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
         </div>
 
         <div className="header-controls">
+          <div className="node-create-wrap" ref={nodeCreateRef}>
+            <button className="new-node-trigger" type="button" onClick={() => { setNodeCreateOpen((open) => !open); setWorkspaceMenuOpen(false); setProfileOpen(false); }} aria-expanded={nodeCreateOpen}><Icon name="plus"/><span>New node</span><Icon name="chevron"/></button>
+            {nodeCreateOpen && <div className="node-create-menu" role="menu">
+              <div className="popover-kicker">CREATE A NODE</div>
+              <button role="menuitem" onClick={() => createNode("chat")}><Icon name="message"/><span><strong>Chat</strong><small>A conversation with its own context</small></span></button>
+              <button role="menuitem" onClick={() => createNode("project")}><Icon name="board"/><span><strong>Project</strong><small>Work, plan and build something</small></span></button>
+              <button role="menuitem" onClick={() => createNode("learning")}><Icon name="spark"/><span><strong>Learning</strong><small>Explore a topic and build knowledge</small></span></button>
+            </div>}
+          </div>
           <div className="workspace-menu-wrap" ref={workspaceMenuRef}>
             <button
               className={workspaceMenuOpen ? "workspace-mode-button active" : "workspace-mode-button"}
@@ -895,7 +964,7 @@ function App() {
                 </div>
                 <div className="profile-tabs" role="tablist">
                   <button className={profileTab === "settings" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("settings")}>Settings</button>
-                  <button className={profileTab === "sessions" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("sessions")}>Workspaces</button>
+                  <button className={profileTab === "nodes" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("nodes")}>Nodes</button>
                 </div>
 
                 {profileTab === "settings" ? (
@@ -936,22 +1005,27 @@ function App() {
                   </div>
                 ) : (
                   <div className="sessions-content profile-sessions">
-                    <button className="new-session-button" onClick={createSession}><Icon name="plus"/> New workspace</button>
-                    <div className="section-caption">RECENT WORKSPACES</div>
+                    <div className="node-manager-intro">Every chat, project and learning thread lives as a node on this one canvas.</div>
+                    <div className="node-manager-actions">
+                      <button className="new-session-button" onClick={() => createNode("chat")}><Icon name="plus"/> Chat</button>
+                      <button className="new-session-button" onClick={() => createNode("project")}><Icon name="plus"/> Project</button>
+                      <button className="new-session-button" onClick={() => createNode("learning")}><Icon name="plus"/> Learning</button>
+                    </div>
+                    <div className="section-caption">ALL NODES · {sessions.length}</div>
                     <div className="session-list">
-                      {sessions.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((session) => (
-                        <div key={session.id} className={session.id === activeId ? "session-card selected" : "session-card"}>
-                          <button className="session-select" onClick={() => { setActiveId(session.id); setProfileOpen(false); setPanel(workspaceMode === "chat" ? "assistant" : null); }}>
-                            <span className="session-icon"><Icon name="board"/></span>
-                            <span className="session-meta"><strong>{session.title || "Untitled board"}</strong><small>{new Date(session.updatedAt).toLocaleDateString()} · {session.elements.length} objects</small></span>
+                      {sessions.slice().sort((x, y) => y.updatedAt - x.updatedAt).map((node) => (
+                        <div key={node.id} className={(node.id === activeId ? "session-card selected" : "session-card") + (node.hidden ? " node-hidden" : "")}>
+                          <button className="session-select" onClick={() => { if (node.hidden) toggleNodeHidden(node.id); selectNode(node.id); setProfileOpen(false); }}>
+                            <span className="session-icon"><Icon name={node.kind === "learning" ? "spark" : node.kind === "project" ? "board" : "message"}/></span>
+                            <span className="session-meta"><strong>{node.title}</strong><small>{node.kind.toUpperCase()} · {node.messages.length} messages · {node.hidden ? "Hidden" : "Visible"}{node.groupId ? " · Grouped" : ""}</small></span>
                           </button>
-                          <button className="session-delete" title="Delete workspace" onClick={() => deleteSession(session.id)}><Icon name="trash"/></button>
+                          <button className="session-delete" title={node.hidden ? "Show node" : "Hide node"} onClick={() => toggleNodeHidden(node.id)}><Icon name={node.hidden ? "eye" : "eyeOff"}/></button>
+                          <button className="session-delete" title="Delete node" onClick={() => deleteNode(node.id)}><Icon name="trash"/></button>
                         </div>
                       ))}
                     </div>
-                    <p className="storage-note">Workspaces are saved locally in this browser.</p>
-                  </div>
-                )}
+                    <p className="storage-note">Nodes and their conversations are saved locally. The whiteboard itself is shared by every node.</p>
+                  </div>                )}
               </div>
             )}
           </div>
@@ -966,7 +1040,7 @@ function App() {
               onChange={onCanvasChange}
               theme="light"
               langCode="en"
-              name={activeSession?.title || "Untitled board"}
+              name="TalkToMe Workspace"
               UIOptions={{
                 welcomeScreen: false,
                 canvasActions: {
@@ -981,47 +1055,50 @@ function App() {
                 tools: { image: false }
               }}
               initialData={{
-                elements: activeSession?.elements || [],
+                elements: workspace.board.elements || [],
                 appState: {
-                  ...(activeSession?.appState || {}),
+                  ...(workspace.board.appState || {}),
                   viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
                 },
-                files: activeSession?.files || {}
+                files: workspace.board.files || {}
               }}
             />
           </div>
 
-          <div className="canvas-toolbar" role="toolbar" aria-label="Whiteboard tools">
-            <div className="tool-group">
-              {toolItems.slice(0, 4).map((tool) => (
-                <button key={tool.type} className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => { apiRef.current?.setActiveTool?.({ type: tool.type }); setActiveTool(tool.type); }}>
-                  <Icon name={tool.icon}/>
-                </button>
-              ))}
-            </div>
-            <span className="toolbar-divider"/>
-            <div className="tool-group">
-              {toolItems.slice(4, 8).map((tool) => (
-                <button key={tool.type} className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => { apiRef.current?.setActiveTool?.({ type: tool.type }); setActiveTool(tool.type); }}>
-                  <Icon name={tool.icon}/>
-                </button>
-              ))}
-            </div>
-            <span className="toolbar-divider"/>
-            <div className="tool-group">
-              {toolItems.slice(8).map((tool) => (
-                <button key={tool.type} className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => { apiRef.current?.setActiveTool?.({ type: tool.type }); setActiveTool(tool.type); }}>
-                  <Icon name={tool.icon}/>
-                </button>
-              ))}
-            </div>
+          <div className="semantic-node-overlay" aria-label="Semantic workspace nodes">
+            <svg className="semantic-node-edges" aria-hidden="true">
+              {visibleNodes.flatMap((node) => node.connections.filter((id) => node.id.localeCompare(id) < 0).map((id) => {
+                const target = visibleNodes.find((item) => item.id === id);
+                if (!target) return null;
+                const p1 = nodeScreenPoint(node), p2 = nodeScreenPoint(target);
+                return <line key={node.id + ":" + id} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y}/>;
+              }))}
+            </svg>
+            {visibleNodes.map((node) => <article key={node.id}
+              className={"semantic-node" + (node.id === activeId ? " selected" : "") + (connectingFromId === node.id ? " connecting" : "")}
+              style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, transform: `scale(${zoom})` }}
+              onClick={() => selectNode(node.id)} role="button" tabIndex={0}
+              aria-label={`Open ${node.kind} node ${node.title}`}
+              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(node.id); } }}>
+              <div className="semantic-node-head">
+                <span className={"semantic-node-kind kind-" + node.kind}>{node.kind === "project" ? "PROJECT" : node.kind === "learning" ? "LEARNING" : "CHAT"}</span>
+                {node.groupId && <span className="semantic-node-group">GROUP</span>}
+                <span className="semantic-node-spacer"/>
+                <button title="Hide node" aria-label="Hide node" onClick={(event) => { event.stopPropagation(); toggleNodeHidden(node.id); }}><Icon name="eyeOff"/></button>
+                <button title="Delete node" aria-label="Delete node" onClick={(event) => { event.stopPropagation(); deleteNode(node.id); }}><Icon name="trash"/></button>
+              </div>
+              <strong className="semantic-node-title">{node.title}</strong>
+              <span className="semantic-node-meta">{node.messages.length} messages · updated {new Date(node.updatedAt).toLocaleDateString()}</span>
+              <div className="semantic-node-foot"><span>{node.id === activeId ? "ACTIVE" : "OPEN NODE"}</span>
+                <button onClick={(event) => { event.stopPropagation(); if (connectingFromId === node.id) setConnectingFromId(null); else { setConnectingFromId(node.id); setNotice("Choose another node to connect and group it."); } }}>{connectingFromId === node.id ? "Cancel" : "Connect"}</button>
+              </div>
+            </article>)}
           </div>
-
           <div className="board-context">
             <span className="context-dot"/>
-            <span>INFINITE CANVAS</span>
+            <span>ONE CONTINUOUS WORKSPACE</span>
             <span className="context-divider">/</span>
-            <span>{activeSession?.elements.length || 0} objects</span>
+            <span>{sessions.length} nodes · {workspace.board.elements.length} objects · {status}</span>
           </div>
 
           {workspaceMode === "chat" && (
