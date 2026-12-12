@@ -356,3 +356,11 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .profile-popover { right: -2px; }
   .voice-dock { height: 55px; }
 }
+
+.excalidraw [data-testid*="library"],
+.excalidraw [aria-label*="Library"],
+.excalidraw .Sidebar {
+  display: none !important;
+}
+.profile-button > svg { width: 18px; height: 18px; }
+.profile-avatar-large svg { width: 17px; height: 17px; }

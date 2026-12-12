@@ -884,12 +884,12 @@ function App() {
               aria-label="Open profile and settings"
               aria-expanded={profileOpen}
             >
-              <span>G</span>
+              <Icon name="user"/>
             </button>
             {profileOpen && (
               <div className="profile-popover">
                 <div className="profile-popover-head">
-                  <span className="profile-avatar-large">G</span>
+                  <span className="profile-avatar-large"><Icon name="user"/></span>
                   <span><strong>Workspace profile</strong><small>Personal preferences</small></span>
                   <button className="close-panel" onClick={() => setProfileOpen(false)} aria-label="Close profile"><Icon name="close"/></button>
                 </div>
