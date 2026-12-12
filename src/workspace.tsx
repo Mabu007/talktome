@@ -160,6 +160,7 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
         strokeColor: typeof args.strokeColor === "string" ? args.strokeColor : "#343a40"
       };
       if (typeof args.backgroundColor === "string") item.backgroundColor = args.backgroundColor;
+      else if (args.shape === "sticky_note") item.backgroundColor = "#fff2a8";
       if (typeof args.label === "string" && args.label.trim()) {
         item.label = { text: args.label.slice(0, 500), fontSize: 20 };
       }
