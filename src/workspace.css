@@ -364,3 +364,77 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 }
 .profile-button > svg { width: 18px; height: 18px; }
 .profile-avatar-large svg { width: 17px; height: 17px; }
+
+
+/* Header toolbar: integrated with the app chrome, not floating over the board. */
+.app-bar { position:relative; z-index:40; height:68px; min-height:68px; display:flex; align-items:center; padding:0 16px; gap:12px; overflow:visible; }
+.brand-lockup { flex:0 0 126px; min-width:112px; }
+.document-title { display:none !important; }
+.header-toolbar { position:static; transform:none; flex:0 1 auto; min-width:0; max-width:490px; min-height:42px; display:flex; align-items:center; justify-content:center; gap:4px; margin-left:auto; padding:3px 5px; overflow-x:auto; border:1px solid #e9e8e5; border-radius:12px; background:#fff; box-shadow:0 2px 10px rgba(26,26,34,.045); scrollbar-width:none; }
+.header-toolbar::-webkit-scrollbar { display:none; }
+.header-toolbar .tool-group { flex:0 0 auto; gap:1px; }
+.header-toolbar .canvas-tool { flex:0 0 31px; width:31px; height:32px; }
+.header-toolbar .canvas-tool svg { width:16px; height:16px; }
+.header-controls { flex:0 0 auto; margin-left:8px; gap:7px; }
+.node-create-wrap { position:relative; }
+.new-node-trigger { height:36px; display:inline-flex; align-items:center; gap:6px; padding:0 10px; border:1px solid #e5e2f5; border-radius:10px; color:#594cc0; background:#f8f7ff; font-size:9px; font-weight:720; white-space:nowrap; }
+.new-node-trigger > svg:first-child { width:14px; height:14px; }
+.new-node-trigger > svg:last-child { width:10px; height:10px; opacity:.65; }
+.new-node-trigger:hover { border-color:#d8d1fb; background:#f1efff; }
+.node-create-menu { position:absolute; z-index:110; top:calc(100% + 9px); right:0; width:265px; padding:12px; border:1px solid #e8e7e4; border-radius:13px; background:#fff; box-shadow:0 18px 50px rgba(24,24,32,.14); }
+.node-create-menu > button { width:100%; display:flex; align-items:center; gap:10px; padding:9px 8px; border:0; border-radius:9px; text-align:left; color:#5a5963; background:transparent; }
+.node-create-menu > button:hover { background:#f7f5ff; }
+.node-create-menu > button > svg { width:16px; height:16px; color:#6658c4; }
+.node-create-menu > button span { display:flex; flex-direction:column; gap:3px; }
+.node-create-menu > button strong { font-size:10px; }
+.node-create-menu > button small { color:#97969f; font-size:8px; }
+.profile-sessions { padding:13px; }
+.node-manager-intro { margin:0 1px 12px; color:#85848c; font-size:9px; line-height:1.55; }
+.node-manager-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.node-manager-actions .new-session-button { flex:1 1 auto; justify-content:center; padding:8px; font-size:8px; }
+.session-card.node-hidden { opacity:.58; }
+.semantic-node-overlay { position:absolute; z-index:5; inset:0; overflow:hidden; pointer-events:none; }
+.semantic-node-edges { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; }
+.semantic-node-edges line { stroke:#9589d8; stroke-width:1.7; stroke-dasharray:5 5; opacity:.78; }
+.semantic-node { position:absolute; z-index:2; width:232px; min-height:140px; display:flex; flex-direction:column; gap:9px; padding:12px; border:1px solid #e6e4ee; border-radius:14px; background:rgba(255,255,255,.97); box-shadow:0 7px 28px rgba(30,29,45,.10); pointer-events:auto; cursor:pointer; transform-origin:top left; }
+.semantic-node:hover { border-color:#c9c1f4; box-shadow:0 10px 32px rgba(30,29,45,.14); }
+.semantic-node.selected { border-color:#8f82e1; box-shadow:0 0 0 2px rgba(112,96,210,.14),0 9px 28px rgba(30,29,45,.11); }
+.semantic-node.connecting { border:1px dashed #6658c4; background:#faf9ff; }
+.semantic-node-head { display:flex; align-items:center; gap:6px; }
+.semantic-node-kind,.semantic-node-group { display:inline-flex; align-items:center; min-height:17px; padding:0 6px; border-radius:5px; color:#6658c4; background:#f0edff; font-size:7px; font-weight:800; letter-spacing:.07em; }
+.semantic-node-kind.kind-project { color:#2e7a65; background:#eaf6f0; }
+.semantic-node-kind.kind-learning { color:#a36c2d; background:#fbf2e5; }
+.semantic-node-group { color:#5e66a3; background:#eef0fb; }
+.semantic-node-spacer { flex:1; }
+.semantic-node-head button { width:22px; height:22px; display:grid; place-items:center; border:0; border-radius:6px; color:#a09faa; background:transparent; }
+.semantic-node-head button svg { width:12px; height:12px; }
+.semantic-node-title { overflow:hidden; color:#383841; font-size:12px; font-weight:720; text-overflow:ellipsis; white-space:nowrap; }
+.semantic-node-meta { color:#9897a0; font-size:8px; }
+.semantic-node-foot { display:flex; align-items:center; justify-content:space-between; margin-top:auto; padding-top:5px; border-top:1px solid #f0eff2; color:#a09fa8; font-size:7px; font-weight:750; letter-spacing:.08em; }
+.semantic-node-foot button { padding:5px 8px; border:0; border-radius:6px; color:#6557c4; background:#f1efff; font-size:8px; font-weight:700; }
+.board-context { z-index:8; }
+.toast-notice { z-index:30; }
+.canvas-toolbar { display:none !important; }
+@media (max-width:1120px) {
+  .app-bar { gap:8px; padding:0 10px; }
+  .brand-lockup { flex-basis:106px; min-width:100px; }
+  .header-toolbar { max-width:410px; }
+  .header-toolbar .canvas-tool { flex-basis:28px; width:28px; }
+  .header-controls { gap:5px; margin-left:4px; }
+}
+@media (max-width:860px) {
+  .app-bar { height:auto; min-height:98px; flex-wrap:wrap; justify-content:space-between; gap:6px 8px; padding:8px 10px; }
+  .brand-lockup { order:1; flex:0 0 auto; }
+  .header-controls { order:2; margin-left:auto; }
+  .header-toolbar { order:3; flex:1 0 100%; width:100%; max-width:100%; min-height:38px; justify-content:center; margin:0; }
+  .header-toolbar .canvas-tool { flex-basis:31px; width:31px; }
+}
+@media (max-width:510px) {
+  .app-bar { min-height:94px; padding:7px 8px; }
+  .header-controls { gap:4px; }
+  .new-node-trigger { width:34px; justify-content:center; padding:0; }
+  .new-node-trigger span,.new-node-trigger > svg:last-child { display:none; }
+  .header-toolbar { justify-content:flex-start; }
+  .header-toolbar .canvas-tool { flex-basis:29px; width:29px; height:29px; }
+  .semantic-node { width:210px; min-height:132px; }
+}
