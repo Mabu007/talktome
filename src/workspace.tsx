@@ -322,12 +322,13 @@ async function streamCompletion(
   history: LlmMessage[],
   model: string,
   signal: AbortSignal,
-  onEvent: (event: Record<string, any>) => void
+  onEvent: (event: Record<string, any>) => void,
+  workspaceContext: string
 ): Promise<void> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages: history }),
+    body: JSON.stringify({ model, messages: history, workspaceContext }),
     signal
   });
   if (!response.ok) {
@@ -411,6 +412,30 @@ function App() {
       } : node) };
     });
   }, []);
+  const workspaceContext = useMemo(() => {
+    const nodes = [...workspace.nodes]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 48)
+      .map((node) => ({
+        id: node.id,
+        title: node.title,
+        kind: node.kind,
+        hidden: node.hidden,
+        groupId: node.groupId,
+        connectedNodeIds: node.connections,
+        recentContext: node.messages.slice(-2).map((message) => ({
+          role: message.role,
+          excerpt: message.content.slice(0, 180)
+        }))
+      }));
+    return JSON.stringify({
+      description: "One continuous workspace. Nodes are semantic threads within the same workspace, not separate workspaces.",
+      activeNodeId: workspace.activeNodeId,
+      totalNodeCount: workspace.nodes.length,
+      includedRecentNodes: nodes.length,
+      nodes
+    });
+  }, [workspace.activeNodeId, workspace.nodes]);
 
   useEffect(() => {
     if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) setActiveId(sessions[0].id);
@@ -643,7 +668,7 @@ function App() {
             calls = message.calls as ToolCall[];
           }
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
-        });
+        }, workspaceContext);
 
         if (controller.signal.aborted) return;
         if (!calls.length) {
@@ -700,7 +725,7 @@ function App() {
         await streamCompletion(history, selectedModel, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") responseText += message.text;
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
-        });
+        }, workspaceContext);
         if (responseText) {
           history.push({ role: "assistant", content: responseText });
           spokenReply = responseText;
