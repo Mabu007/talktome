@@ -2,7 +2,7 @@ import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
-import { getToolDefinitions } from "./tools";
+import { getToolDefinitions } from "./tools.js";
 
 const port = Number(process.env.PORT || 8787);
 const distDirectory = resolve(process.cwd(), "dist");
