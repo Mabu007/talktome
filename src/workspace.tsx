@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as React from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
@@ -146,7 +147,7 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
         rectangle: "rectangle",
         ellipse: "ellipse",
         diamond: "diamond",
-        sticky_note: "stickynote"
+        sticky_note: "rectangle"
       };
       const type = shapeMap[String(args.shape)];
       if (!type) return { error: "Unsupported shape." };
@@ -186,7 +187,7 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
         const id = "node-" + crypto.randomUUID();
         idMap.set(String(node.id ?? index), id);
         const shape = node.shape === "ellipse" || node.shape === "diamond" || node.shape === "sticky_note"
-          ? (node.shape === "sticky_note" ? "stickynote" : node.shape)
+          ? (node.shape === "sticky_note" ? "rectangle" : node.shape)
           : "rectangle";
         return {
           id,
