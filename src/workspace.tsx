@@ -4,6 +4,9 @@ import { createRoot } from "react-dom/client";
 import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./workspace.css";
+import { AudioPlaybackController } from "./audio-playback";
+import { KokoroSpeechProvider } from "./tts/kokoro";
+import { VoiceInputController } from "./voice-input";
 
 type CanvasApi = {
   getSceneElements: () => any[];
@@ -11,6 +14,7 @@ type CanvasApi = {
   getFiles: () => Record<string, any>;
   updateScene: (data: any) => void;
   scrollToContent?: (elements?: any[], options?: any) => void;
+  setActiveTool?: (tool: { type: string; locked?: boolean }) => void;
 };
 
 type DisplayMessage = { role: "user" | "assistant"; content: string };
@@ -41,6 +45,19 @@ type ToolCall = { id: string; name: string; arguments: string };
 
 const SESSION_KEY = "talktome.workspace.sessions.v1";
 const MODEL_KEY = "talktome.workspace.model.v1";
+const BACKGROUND_KEY = "talktome.workspace.background.v1";
+
+type WorkspaceMode = "voice" | "chat";
+type BackgroundMode = "grid" | "dots" | "blank";
+
+function readBackgroundPreference(): BackgroundMode {
+  try {
+    const saved = localStorage.getItem(BACKGROUND_KEY);
+    return saved === "grid" || saved === "blank" || saved === "dots" ? saved : "grid";
+  } catch {
+    return "grid";
+  }
+}
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
 function makeSession(title = "Untitled board"): Session {
@@ -99,7 +116,21 @@ function Icon({ name }: { name: string }) {
     trash: <><path d="M3 6h18M8 6V4h8v2m-9 0 1 15h8l1-15M10 10v7m4-7v7"/></>,
     file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></>,
     board: <><rect x="3" y="4" width="18" height="15" rx="2"/><path d="M8 22h8m-4-3v3"/></>,
-    arrow: <><path d="M5 12h14m-6-6 6 6-6 6"/></>
+    arrow: <><path d="M5 12h14m-6-6 6 6-6 6"/></>,
+    square: <rect x="4" y="4" width="16" height="16" rx="1.5"/>,
+    diamond: <path d="m12 3 9 9-9 9-9-9 9-9Z"/>,
+    circle: <circle cx="12" cy="12" r="8.5"/>,
+    line: <path d="M4 20 20 4"/>,
+    pen: <><path d="m4 20 4.4-1 10.8-10.8a2.1 2.1 0 0 0-3-3L5.4 16 4 20Z"/><path d="m14.8 6.2 3 3"/></>,
+    hand: <><path d="M8 11V5a1.5 1.5 0 0 1 3 0v5-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v6-2a1.5 1.5 0 0 1 3 0v5c0 4-2.5 7-6.5 7h-1c-2 0-3.5-.8-4.8-2.4L5 16.5a1.8 1.8 0 0 1 2.7-2.4L9 15"/></>,
+    eraser: <><path d="m7 18-3-3a2 2 0 0 1 0-2.8l8.2-8.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L12 20H8l-1-2Z"/><path d="m10 8 7 7"/></>,
+    mic: <><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8"/></>,
+    user: <><circle cx="12" cy="8" r="3.5"/><path d="M5 21a7 7 0 0 1 14 0"/></>,
+    palette: <><path d="M12 3a9 9 0 1 0 0 18h1.3a2 2 0 0 0 1.2-3.6 1.5 1.5 0 0 1 .9-2.7H17a4 4 0 0 0 4-4c0-4.3-4-7.7-9-7.7Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="15" cy="8" r="1"/></>,
+    grid: <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
+    dots: <><circle cx="5" cy="5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="19" cy="5" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="19" r="1"/><circle cx="12" cy="19" r="1"/><circle cx="19" cy="19" r="1"/></>,
+    blank: <><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h10v10H7z"/></>,
+    stop: <rect x="6" y="6" width="12" height="12" rx="2"/>
   };
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name] || paths.spark}</svg>;
 }
@@ -315,8 +346,17 @@ function App() {
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [selectedModel, setSelectedModel] = useState(readModelPreference);
   const [providerConfigured, setProviderConfigured] = useState(false);
-  const [panel, setPanel] = useState<"assistant" | "sessions" | "settings" | null>(null);
+  const [panel, setPanel] = useState<"assistant" | null>(null);
   const [draft, setDraft] = useState("");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("voice");
+  const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>(readBackgroundPreference);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileTab, setProfileTab] = useState<"settings" | "sessions">("settings");
+  const [activeTool, setActiveTool] = useState("selection");
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState("Microphone off");
+  const [voiceInterim, setVoiceInterim] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("Saved locally");
   const [notice, setNotice] = useState("");
@@ -327,6 +367,12 @@ function App() {
   const persistTimer = useRef<number | null>(null);
   const lastSceneRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const voiceControllerRef = useRef<VoiceInputController | null>(null);
+  const ttsRef = useRef<KokoroSpeechProvider | null>(null);
+  const playbackRef = useRef<AudioPlaybackController | null>(null);
+  const voicePromptRef = useRef<(text: string) => void>(() => undefined);
   const activeSession = sessions.find((session) => session.id === activeId) || sessions[0];
 
   useEffect(() => {
@@ -358,6 +404,68 @@ function App() {
   }, [selectedModel, activeSession]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(BACKGROUND_KEY, backgroundMode);
+    } catch {
+      // Background preference is optional when storage is disabled.
+    }
+    apiRef.current?.updateScene({
+      appState: { viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" }
+    });
+  }, [backgroundMode]);
+
+  useEffect(() => {
+    const playback = new AudioPlaybackController(
+      () => undefined,
+      () => voiceControllerRef.current?.setPlaybackActive(true),
+      () => voiceControllerRef.current?.setPlaybackActive(false)
+    );
+    const tts = new KokoroSpeechProvider(playback);
+    const voice = new VoiceInputController({
+      onTranscript: (text) => voicePromptRef.current(text),
+      onInterim: setVoiceInterim,
+      onActivity: (active) => {
+        if (active) setVoiceStatus("Listening…");
+        else if (voiceActive) setVoiceStatus("Listening for your next message");
+      },
+      onStatus: setVoiceStatus,
+      onError: setNotice
+    });
+    playbackRef.current = playback;
+    ttsRef.current = tts;
+    voiceControllerRef.current = voice;
+    return () => {
+      void voice.stop();
+      tts.cancel();
+      void tts.unload();
+      void playback.close();
+      playbackRef.current = null;
+      ttsRef.current = null;
+      voiceControllerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!workspaceMenuRef.current?.contains(target)) setWorkspaceMenuOpen(false);
+      if (!profileMenuRef.current?.contains(target)) setProfileOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setWorkspaceMenuOpen(false);
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
     void fetch("/api/config")
       .then((response) => response.json())
       .then((data) => setProviderConfigured(Boolean(data.llmConfigured)))
@@ -369,7 +477,10 @@ function App() {
     if (!apiRef.current || !activeSession) return;
     apiRef.current.updateScene({
       elements: activeSession.elements || [],
-      appState: activeSession.appState || {},
+      appState: {
+        ...(activeSession.appState || {}),
+        viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
+      },
       files: activeSession.files || {}
     });
     window.setTimeout(() => apiRef.current?.scrollToContent?.(activeSession.elements || [], { fitToContent: true }), 80);
@@ -401,16 +512,19 @@ function App() {
     if (api && activeSession) {
       api.updateScene({
         elements: activeSession.elements || [],
-        appState: activeSession.appState || {},
+        appState: {
+          ...(activeSession.appState || {}),
+          viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
+        },
         files: activeSession.files || {}
       });
     }
-  }, [activeId]);
+  }, [activeId, backgroundMode]);
 
   const onCanvasChange = useCallback((elements: any[], appState: any, files: Record<string, any>) => {
     if (!activeSession) return;
     const safeAppState = {
-      viewBackgroundColor: appState.viewBackgroundColor,
+      viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent",
       currentItemStrokeColor: appState.currentItemStrokeColor,
       currentItemBackgroundColor: appState.currentItemBackgroundColor,
       currentItemFillStyle: appState.currentItemFillStyle,
@@ -443,9 +557,8 @@ function App() {
     }));
   };
 
-  async function submitPrompt(event?: React.FormEvent) {
-    event?.preventDefault();
-    const prompt = draft.trim();
+  async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
+    const prompt = rawPrompt.trim();
     if (!prompt || busy || !activeSession) return;
     const api = apiRef.current;
     if (!api) {
@@ -454,12 +567,13 @@ function App() {
     }
     if (!providerConfigured) {
       setNotice("Add OPENROUTER_API_KEY to the server environment before chatting.");
-      setPanel("settings");
+      setProfileTab("settings");
+      setProfileOpen(true);
       return;
     }
 
-    setDraft("");
-    setPanel("assistant");
+    if (!fromVoice) setDraft("");
+    if (!fromVoice && workspaceMode === "chat") setPanel("assistant");
     setBusy(true);
     setNotice("");
     const controller = new AbortController();
@@ -477,6 +591,7 @@ function App() {
     }));
 
     let completed = false;
+    let spokenReply = "";
     try {
       for (let round = 0; round < 5; round += 1) {
         let responseText = "";
@@ -506,6 +621,7 @@ function App() {
         if (!calls.length) {
           if (responseText) {
             history.push({ role: "assistant", content: responseText });
+            spokenReply = responseText;
           } else {
             updateSession(currentId, (session) => ({
               ...session,
@@ -559,11 +675,28 @@ function App() {
         });
         if (responseText) {
           history.push({ role: "assistant", content: responseText });
+          spokenReply = responseText;
           addActivityMessage(responseText);
         }
       }
       updateSession(currentId, (session) => ({ ...session, history, updatedAt: Date.now() }));
       setNotice("");
+
+      if (fromVoice && voiceActive && spokenReply.trim()) {
+        try {
+          const tts = ttsRef.current;
+          const playback = playbackRef.current;
+          if (tts && playback) {
+            const turn = await tts.openTurn();
+            turn.pushText(spokenReply);
+            await turn.finish();
+            await playback.waitForIdle();
+          }
+        } catch (error) {
+          setVoiceStatus("Voice reply unavailable");
+          setNotice(error instanceof Error ? error.message : "Speech output failed.");
+        }
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
         setNotice(error instanceof Error ? error.message : "Something went wrong.");
@@ -574,8 +707,67 @@ function App() {
     }
   }
 
+  async function submitPrompt(event?: React.FormEvent) {
+    event?.preventDefault();
+    if (workspaceMode !== "chat") return;
+    await processPrompt(draft, false);
+  }
+
+  async function startVoice() {
+    if (voiceActive) return;
+    const voice = voiceControllerRef.current;
+    const playback = playbackRef.current;
+    const tts = ttsRef.current;
+    if (!voice || !playback || !tts) {
+      setNotice("Voice services are still starting. Try again.");
+      return;
+    }
+    try {
+      await playback.unlock();
+      setVoiceStatus("Requesting microphone permission…");
+      setVoiceInterim("");
+      setVoiceActive(true);
+      void tts.load((message) => setVoiceStatus(message)).catch((error) => {
+        setNotice(error instanceof Error ? error.message : "Could not load speech output.");
+      });
+      await voice.start("browser", false);
+      setVoiceStatus("Listening · speak naturally");
+    } catch (error) {
+      setVoiceActive(false);
+      setVoiceStatus("Microphone unavailable");
+      setNotice(error instanceof Error ? error.message : "Could not start the microphone.");
+    }
+  }
+
+  async function stopVoice() {
+    setVoiceActive(false);
+    setVoiceInterim("");
+    await voiceControllerRef.current?.stop();
+    ttsRef.current?.cancel();
+    playbackRef.current?.stop();
+    setVoiceStatus("Microphone off");
+  }
+
+  function changeWorkspaceMode(next: WorkspaceMode) {
+    if (next === workspaceMode) return;
+    setWorkspaceMode(next);
+    if (next === "chat") {
+      if (voiceActive) void stopVoice();
+      setPanel("assistant");
+      setDraft("");
+    } else {
+      setPanel(null);
+      setDraft("");
+    }
+  }
+
+  voicePromptRef.current = (text: string) => {
+    if (workspaceMode === "voice") void processPrompt(text, true);
+  };
+
   function stopGeneration() {
     abortRef.current?.abort();
+    ttsRef.current?.cancel();
     setBusy(false);
     setNotice("Stopped.");
   }
@@ -584,7 +776,7 @@ function App() {
     const session = makeSession();
     setSessions((previous) => [session, ...previous]);
     setActiveId(session.id);
-    setPanel("assistant");
+    setPanel(workspaceMode === "chat" ? "assistant" : null);
     setNotice("New workspace created.");
   }
 
@@ -600,52 +792,24 @@ function App() {
     if (activeId === id) setActiveId(remaining[0].id);
   }
 
-  function exportBoard() {
-    if (!apiRef.current) return;
-    const api = apiRef.current;
-    const data = {
-      type: "excalidraw",
-      version: 2,
-      source: "talktome-workspace",
-      elements: api.getSceneElements(),
-      appState: { viewBackgroundColor: api.getAppState().viewBackgroundColor },
-      files: api.getFiles()
-    };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = (activeSession?.title || "talktome-board").replace(/[^a-z0-9-_]+/gi, "-") + ".excalidraw";
-    anchor.click();
-    URL.revokeObjectURL(url);
-    setNotice("Board exported.");
-  }
-
-  function importBoard(file?: File) {
-    if (!file || !apiRef.current) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const data = JSON.parse(String(reader.result));
-        if (!Array.isArray(data.elements)) throw new Error("This file is not an Excalidraw scene.");
-        apiRef.current?.updateScene({
-          elements: data.elements,
-          appState: data.appState || {},
-          files: data.files || {}
-        });
-        setNotice("Board imported.");
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : "Could not import this board.");
-      }
-    };
-    reader.readAsText(file);
-  }
-
   const filteredModels = useMemo(() => {
     const query = modelSearch.trim().toLowerCase();
     if (!query) return models;
     return models.filter((model) => (model.name + " " + model.id).toLowerCase().includes(query));
   }, [models, modelSearch]);
+
+  const toolItems = [
+    { type: "selection", label: "Select", icon: "cursor" },
+    { type: "rectangle", label: "Rectangle", icon: "square" },
+    { type: "diamond", label: "Diamond", icon: "diamond" },
+    { type: "ellipse", label: "Ellipse", icon: "circle" },
+    { type: "arrow", label: "Arrow", icon: "arrow" },
+    { type: "line", label: "Line", icon: "line" },
+    { type: "freedraw", label: "Draw", icon: "pen" },
+    { type: "text", label: "Text", icon: "text" },
+    { type: "eraser", label: "Eraser", icon: "eraser" },
+    { type: "hand", label: "Pan", icon: "hand" }
+  ];
 
   return (
     <main className="workspace-shell">
@@ -653,9 +817,8 @@ function App() {
         <div className="brand-lockup">
           <div className="brand-mark">t</div>
           <span className="brand-name">talk<span>to</span>me</span>
-          <span className="brand-divider" />
-          <span className="product-label">WORKSPACE</span>
         </div>
+
         <div className="document-title">
           <input
             aria-label="Board title"
@@ -665,184 +828,264 @@ function App() {
           />
           <span className="save-state"><i />{status}</span>
         </div>
-        <nav className="app-actions" aria-label="Workspace tools">
-          <button className={panel === "sessions" ? "nav-action active" : "nav-action"} onClick={() => setPanel(panel === "sessions" ? null : "sessions")}>
-            <Icon name="layers"/> <span>Sessions</span>
-          </button>
-          <button className={panel === "assistant" ? "nav-action active" : "nav-action"} onClick={() => setPanel(panel === "assistant" ? null : "assistant")}>
-            <Icon name="spark"/> <span>AI assistant</span>
-          </button>
-          <button className={panel === "settings" ? "nav-action active" : "nav-action"} onClick={() => setPanel(panel === "settings" ? null : "settings")}>
-            <Icon name="settings"/> <span>Settings</span>
-          </button>
-          <button className="export-button" onClick={exportBoard} title="Export Excalidraw file">
-            <Icon name="download"/> <span>Export</span>
-          </button>
-          <label className="import-button" title="Import Excalidraw file">
-            <Icon name="file"/> <span>Import</span>
-            <input type="file" accept=".excalidraw,.json,application/json" onChange={(event) => importBoard(event.target.files?.[0])}/>
-          </label>
-        </nav>
+
+        <div className="header-controls">
+          <div className="workspace-menu-wrap" ref={workspaceMenuRef}>
+            <button
+              className={workspaceMenuOpen ? "workspace-mode-button active" : "workspace-mode-button"}
+              onClick={() => { setWorkspaceMenuOpen((open) => !open); setProfileOpen(false); }}
+              aria-expanded={workspaceMenuOpen}
+              aria-haspopup="true"
+            >
+              <Icon name="palette"/>
+              <span>Workspace mode</span>
+              <Icon name="chevron"/>
+            </button>
+            {workspaceMenuOpen && (
+              <div className="workspace-menu" role="menu">
+                <div className="popover-kicker">WORKSPACE BACKGROUND</div>
+                <div className="background-options">
+                  <button className={backgroundMode === "grid" ? "background-option selected" : "background-option"} onClick={() => { setBackgroundMode("grid"); setWorkspaceMenuOpen(false); }}>
+                    <span className="background-swatch swatch-grid"/>
+                    <span><strong>Grid</strong><small>Fine square lines</small></span>
+                    {backgroundMode === "grid" && <Icon name="check"/>}
+                  </button>
+                  <button className={backgroundMode === "dots" ? "background-option selected" : "background-option"} onClick={() => { setBackgroundMode("dots"); setWorkspaceMenuOpen(false); }}>
+                    <span className="background-swatch swatch-dots"/>
+                    <span><strong>Dots</strong><small>Subtle dotted canvas</small></span>
+                    {backgroundMode === "dots" && <Icon name="check"/>}
+                  </button>
+                  <button className={backgroundMode === "blank" ? "background-option selected" : "background-option"} onClick={() => { setBackgroundMode("blank"); setWorkspaceMenuOpen(false); }}>
+                    <span className="background-swatch swatch-blank"/>
+                    <span><strong>Blank</strong><small>Clean white background</small></span>
+                    {backgroundMode === "blank" && <Icon name="check"/>}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mode-switch" role="group" aria-label="Workspace interaction mode">
+            <button className={workspaceMode === "chat" ? "mode-option active" : "mode-option"} onClick={() => changeWorkspaceMode("chat")}>
+              <Icon name="message"/> <span>Chat</span>
+            </button>
+            <button className={workspaceMode === "voice" ? "mode-option active" : "mode-option"} onClick={() => changeWorkspaceMode("voice")}>
+              <Icon name="mic"/> <span>Voice</span>
+            </button>
+          </div>
+
+          <div className="profile-wrap" ref={profileMenuRef}>
+            <button
+              className="profile-button"
+              onClick={() => { setProfileOpen((open) => !open); setWorkspaceMenuOpen(false); }}
+              aria-label="Open profile and settings"
+              aria-expanded={profileOpen}
+            >
+              <span>G</span>
+            </button>
+            {profileOpen && (
+              <div className="profile-popover">
+                <div className="profile-popover-head">
+                  <span className="profile-avatar-large">G</span>
+                  <span><strong>Workspace profile</strong><small>Personal preferences</small></span>
+                  <button className="close-panel" onClick={() => setProfileOpen(false)} aria-label="Close profile"><Icon name="close"/></button>
+                </div>
+                <div className="profile-tabs" role="tablist">
+                  <button className={profileTab === "settings" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("settings")}>Settings</button>
+                  <button className={profileTab === "sessions" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("sessions")}>Workspaces</button>
+                </div>
+
+                {profileTab === "settings" ? (
+                  <div className="settings-content profile-settings">
+                    <div className="settings-card">
+                      <div className="settings-card-title">
+                        <span className="provider-mark">O</span>
+                        <div><strong>OpenRouter</strong><small>Language model provider</small></div>
+                        <span className={providerConfigured ? "connection-state online" : "connection-state"}>{providerConfigured ? "Connected" : "Not configured"}</span>
+                      </div>
+                      {!providerConfigured && (
+                        <div className="configuration-warning">
+                          Add <code>OPENROUTER_API_KEY</code> to the server environment, then restart or redeploy.
+                        </div>
+                      )}
+                      <label className="setting-label" htmlFor="model-search">Find a model</label>
+                      <input id="model-search" className="model-search" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Search model name or provider…"/>
+                      <label className="setting-label" htmlFor="model-select">Active language model</label>
+                      <select id="model-select" className="model-select" value={selectedModel} onChange={(event) => setSelectedModel(event.target.value)}>
+                        {selectedModel && !models.some((model) => model.id === selectedModel) && <option value={selectedModel}>{selectedModel}</option>}
+                        {filteredModels.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.id}</option>)}
+                      </select>
+                      <div className="model-footnote">{models.length} models with tool-calling support in the catalogue.</div>
+                      <button className="refresh-models" onClick={() => void refreshModels()} disabled={loadingModels}>
+                        {loadingModels ? "Refreshing catalogue…" : "Refresh model catalogue"}
+                      </button>
+                    </div>
+                    <div className="settings-card">
+                      <div className="setting-section-title">WORKSPACE</div>
+                      <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
+                      <div className="setting-row"><span>Background</span><strong>{backgroundMode[0].toUpperCase() + backgroundMode.slice(1)}</strong></div>
+                      <div className="setting-row"><span>Autosave</span><strong>On · this browser</strong></div>
+                    </div>
+                    <div className="settings-card">
+                      <div className="setting-section-title">PRIVACY</div>
+                      <p className="privacy-description">Your OpenRouter key stays on the server. Board content and messages are sent to the selected model when you use AI. Sessions stay in this browser.</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="sessions-content profile-sessions">
+                    <button className="new-session-button" onClick={createSession}><Icon name="plus"/> New workspace</button>
+                    <div className="section-caption">RECENT WORKSPACES</div>
+                    <div className="session-list">
+                      {sessions.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((session) => (
+                        <div key={session.id} className={session.id === activeId ? "session-card selected" : "session-card"}>
+                          <button className="session-select" onClick={() => { setActiveId(session.id); setProfileOpen(false); setPanel(workspaceMode === "chat" ? "assistant" : null); }}>
+                            <span className="session-icon"><Icon name="board"/></span>
+                            <span className="session-meta"><strong>{session.title || "Untitled board"}</strong><small>{new Date(session.updatedAt).toLocaleDateString()} · {session.elements.length} objects</small></span>
+                          </button>
+                          <button className="session-delete" title="Delete workspace" onClick={() => deleteSession(session.id)}><Icon name="trash"/></button>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="storage-note">Workspaces are saved locally in this browser.</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </header>
 
       <section className="work-area">
-        <div className="board-stage">
+        <div className={"board-stage background-" + backgroundMode}>
           <div className="board-canvas">
             <ExcalidrawCanvas
-              excalidrawAPI={onCanvasReady}
               onExcalidrawAPI={onCanvasReady}
               onChange={onCanvasChange}
               theme="light"
               langCode="en"
               name={activeSession?.title || "Untitled board"}
+              UIOptions={{
+                welcomeScreen: false,
+                canvasActions: {
+                  changeViewBackgroundColor: false,
+                  clearCanvas: false,
+                  export: false,
+                  loadScene: false,
+                  saveToActiveFile: false,
+                  saveAsImage: false,
+                  toggleTheme: false
+                },
+                tools: { image: false }
+              }}
               initialData={{
                 elements: activeSession?.elements || [],
-                appState: { viewBackgroundColor: "#ffffff", ...(activeSession?.appState || {}) },
+                appState: {
+                  ...(activeSession?.appState || {}),
+                  viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
+                },
                 files: activeSession?.files || {}
               }}
             />
           </div>
+
+          <div className="canvas-toolbar" role="toolbar" aria-label="Whiteboard tools">
+            <div className="tool-group">
+              {toolItems.slice(0, 4).map((tool) => (
+                <button key={tool.type} className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => { apiRef.current?.setActiveTool?.({ type: tool.type }); setActiveTool(tool.type); }}>
+                  <Icon name={tool.icon}/>
+                </button>
+              ))}
+            </div>
+            <span className="toolbar-divider"/>
+            <div className="tool-group">
+              {toolItems.slice(4, 8).map((tool) => (
+                <button key={tool.type} className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => { apiRef.current?.setActiveTool?.({ type: tool.type }); setActiveTool(tool.type); }}>
+                  <Icon name={tool.icon}/>
+                </button>
+              ))}
+            </div>
+            <span className="toolbar-divider"/>
+            <div className="tool-group">
+              {toolItems.slice(8).map((tool) => (
+                <button key={tool.type} className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => { apiRef.current?.setActiveTool?.({ type: tool.type }); setActiveTool(tool.type); }}>
+                  <Icon name={tool.icon}/>
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="board-context">
-            <span className="context-dot" />
+            <span className="context-dot"/>
             <span>INFINITE CANVAS</span>
             <span className="context-divider">/</span>
             <span>{activeSession?.elements.length || 0} objects</span>
           </div>
 
-          <form className="quick-prompt" onSubmit={submitPrompt}>
-            <div className="prompt-mark"><Icon name="spark"/></div>
-            <input
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder="Ask AI to explain, draw, organise or brainstorm…"
-              aria-label="Ask the AI assistant"
-              disabled={busy}
-            />
-            {busy ? (
-              <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
-            ) : (
-              <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
-            )}
-          </form>
+          {workspaceMode === "chat" && (
+            <form className="quick-prompt" onSubmit={submitPrompt}>
+              <div className="prompt-mark"><Icon name="spark"/></div>
+              <input
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder="Ask AI to explain, draw, organise or brainstorm…"
+                aria-label="Ask the AI assistant"
+                disabled={busy}
+              />
+              {busy ? (
+                <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
+              ) : (
+                <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
+              )}
+            </form>
+          )}
+
+          {workspaceMode === "voice" && (
+            <div className="voice-dock">
+              <button className={voiceActive ? "voice-action active" : "voice-action"} onClick={() => voiceActive ? void stopVoice() : void startVoice()} aria-label={voiceActive ? "Stop voice mode" : "Start voice mode"}>
+                {voiceActive ? <Icon name="stop"/> : <Icon name="mic"/>}
+              </button>
+              <span className="voice-dock-copy">
+                <strong>{voiceActive ? voiceStatus : "Voice mode"}</strong>
+                <small>{voiceInterim || (voiceActive ? "Speak naturally · interrupt whenever" : "Tap the microphone to start talking")}</small>
+              </span>
+              {busy && <button type="button" className="voice-stop" onClick={stopGeneration}>Stop response</button>}
+            </div>
+          )}
+
           {notice && <div className="toast-notice" role="status">{notice}</div>}
         </div>
 
-        {panel && (
+        {panel === "assistant" && workspaceMode === "chat" && (
           <aside className="side-panel">
             <div className="side-panel-header">
               <div>
-                <div className="panel-kicker">{panel === "assistant" ? "YOUR AI WORKSPACE" : panel === "sessions" ? "YOUR WORKSPACES" : "PREFERENCES"}</div>
-                <h2>{panel === "assistant" ? "Assistant" : panel === "sessions" ? "Sessions" : "Settings"}</h2>
+                <div className="panel-kicker">YOUR CONVERSATION</div>
+                <h2>Chat</h2>
               </div>
-              <button className="close-panel" onClick={() => setPanel(null)} aria-label="Close panel"><Icon name="close"/></button>
+              <button className="close-panel" onClick={() => setPanel(null)} aria-label="Close chat panel"><Icon name="close"/></button>
             </div>
-
-            {panel === "assistant" && (
-              <>
-                <div className="assistant-intro">
-                  <div className="assistant-avatar"><Icon name="spark"/></div>
-                  <div><strong>Ready to work with you</strong><p>Ask a question or ask me to build something on the board.</p></div>
+            <div className="chat-feed">
+              {(activeSession?.messages || []).length === 0 && (
+                <div className="empty-chat">
+                  <span className="empty-icon"><Icon name="board"/></span>
+                  <strong>Think out loud.</strong>
+                  <p>I can map ideas, create flowcharts, explain concepts and organise your thinking visually.</p>
+                  <div className="suggestion-list">
+                    <button onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant flowchart <Icon name="arrow"/></button>
+                    <button onClick={() => setDraft("Teach me the basics of machine learning using a visual diagram.")}>Teach me with a diagram <Icon name="arrow"/></button>
+                    <button onClick={() => setDraft("Help me organise my next project into clear steps.")}>Plan a project <Icon name="arrow"/></button>
+                  </div>
                 </div>
-                <div className="chat-feed">
-                  {(activeSession?.messages || []).length === 0 && (
-                    <div className="empty-chat">
-                      <span className="empty-icon"><Icon name="board"/></span>
-                      <strong>Think out loud.</strong>
-                      <p>I can map ideas, create flowcharts, explain concepts and organise your thinking visually.</p>
-                      <div className="suggestion-list">
-                        <button onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant flowchart <Icon name="arrow"/></button>
-                        <button onClick={() => setDraft("Teach me the basics of machine learning using a visual diagram.")}>Teach me with a diagram <Icon name="arrow"/></button>
-                        <button onClick={() => setDraft("Help me organise my next project into clear steps.")}>Plan a project <Icon name="arrow"/></button>
-                      </div>
-                    </div>
-                  )}
-                  {(activeSession?.messages || []).map((message, index) => (
-                    <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
-                      <div className="message-role">{message.role === "user" ? "YOU" : "TALKToME"}</div>
-                      <div className="message-text">{message.content}</div>
-                    </div>
-                  ))}
-                  {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
-                  <div ref={messagesEndRef}/>
+              )}
+              {(activeSession?.messages || []).map((message, index) => (
+                <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
+                  <div className="message-role">{message.role === "user" ? "YOU" : "TALKToME"}</div>
+                  <div className="message-text">{message.content}</div>
                 </div>
-                <div className="panel-composer">
-                  <form onSubmit={submitPrompt}>
-                    <textarea
-                      value={draft}
-                      onChange={(event) => setDraft(event.target.value)}
-                      placeholder="Ask, plan, learn or create…"
-                      rows={2}
-                      disabled={busy}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && !event.shiftKey) {
-                          event.preventDefault();
-                          void submitPrompt();
-                        }
-                      }}
-                    />
-                    <div className="composer-bottom">
-                      <span>AI can draw and edit your board</span>
-                      {busy
-                        ? <button type="button" onClick={stopGeneration} className="send-message stop">Stop</button>
-                        : <button type="submit" disabled={!draft.trim()} className="send-message"><Icon name="send"/> Send</button>}
-                    </div>
-                  </form>
-                </div>
-              </>
-            )}
-
-            {panel === "sessions" && (
-              <div className="sessions-content">
-                <button className="new-session-button" onClick={createSession}><Icon name="plus"/> New workspace</button>
-                <div className="section-caption">RECENT WORKSPACES</div>
-                <div className="session-list">
-                  {sessions.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((session) => (
-                    <div key={session.id} className={session.id === activeId ? "session-card selected" : "session-card"}>
-                      <button className="session-select" onClick={() => { setActiveId(session.id); setPanel("assistant"); }}>
-                        <span className="session-icon"><Icon name="board"/></span>
-                        <span className="session-meta"><strong>{session.title || "Untitled board"}</strong><small>{new Date(session.updatedAt).toLocaleDateString()} · {session.elements.length} objects</small></span>
-                      </button>
-                      <button className="session-delete" title="Delete workspace" onClick={() => deleteSession(session.id)}><Icon name="trash"/></button>
-                    </div>
-                  ))}
-                </div>
-                <p className="storage-note">Sessions are currently saved in this browser on this device.</p>
-              </div>
-            )}
-
-            {panel === "settings" && (
-              <div className="settings-content">
-                <div className="settings-card">
-                  <div className="settings-card-title"><span className="provider-mark">O</span><div><strong>OpenRouter</strong><small>AI model provider</small></div><span className={providerConfigured ? "connection-state online" : "connection-state"}>{providerConfigured ? "Connected" : "Not configured"}</span></div>
-                  {!providerConfigured && (
-                    <div className="configuration-warning">
-                      Add <code>OPENROUTER_API_KEY</code> to your server-side <code>.env</code> file (or Vercel environment variables), then restart or redeploy.
-                    </div>
-                  )}
-                  <label className="setting-label" htmlFor="model-search">Find a model</label>
-                  <input id="model-search" className="model-search" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Search model name or provider…" />
-                  <label className="setting-label" htmlFor="model-select">Active language model</label>
-                  <select id="model-select" className="model-select" value={selectedModel} onChange={(event) => setSelectedModel(event.target.value)}>
-                    {selectedModel && !models.some((model) => model.id === selectedModel) && <option value={selectedModel}>{selectedModel}</option>}
-                    {filteredModels.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.id}</option>)}
-                  </select>
-                  <div className="model-footnote">{models.length} tool-capable models available in the catalogue. Model availability and tool support can vary by provider.</div>
-                  <button className="refresh-models" onClick={() => void refreshModels()} disabled={loadingModels}>
-                    {loadingModels ? "Refreshing catalogue…" : "Refresh model catalogue"}
-                  </button>
-                </div>
-                <div className="settings-card">
-                  <div className="setting-section-title">WORKSPACE</div>
-                  <div className="setting-row"><span>Autosave</span><strong>On · this browser</strong></div>
-                  <div className="setting-row"><span>Whiteboard engine</span><strong>Excalidraw</strong></div>
-                  <div className="setting-row"><span>Agent tools</span><strong>Canvas function calling</strong></div>
-                </div>
-                <div className="settings-card">
-                  <div className="setting-section-title">PRIVACY & SECURITY</div>
-                  <p className="privacy-description">Your OpenRouter key stays on the server. Board content and chat messages are sent to the selected model when you use the assistant. Local sessions stay in this browser until you add account-based storage.</p>
-                </div>
-              </div>
-            )}
+              ))}
+              {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
+              <div ref={messagesEndRef}/>
+            </div>
           </aside>
         )}
       </section>
