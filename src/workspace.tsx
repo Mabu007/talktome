@@ -653,7 +653,7 @@ function App() {
           } else {
             updateSession(currentId, (session) => ({
               ...session,
-              messages: session.messages.filter((message, index) =>
+              messages: session.messages.filter((message: DisplayMessage, index: number) =>
                 !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
               )
             }));
