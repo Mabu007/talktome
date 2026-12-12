@@ -1,97 +1,47 @@
-# TalkToMe
+# TalkToMe Workspace
 
-A low-cost, browser-first AI voice companion with local Kokoro speech generation, interruption-aware microphone capture, an animated SVG face and opt-in camera presence.
+TalkToMe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
 
-## Implemented in V1
+## Current workspace
 
-- Responsive browser UI centred on an animated SVG character and transcript.
-- Local Kokoro text-to-speech using MediaPipe Tasks Audio and its incremental streaming API, with browser speech synthesis as an automatic fallback when Kokoro cannot initialise.
-- Phrase-level buffering between streamed LLM text and Kokoro.
-- Web Audio PCM scheduling with amplitude-driven mouth movement and interrupt/clear behaviour.
-- Browser SpeechRecognition adapter plus optional hosted STT proxy.
-- Lightweight adaptive RMS VAD for speech activity and barge-in detection.
-- Optional MediaPipe Face Detector, sampled at about two frames per second.
-- Provider-independent OpenAI-compatible LLM endpoint with server-side credentials and SSE streaming.
-- An allowlisted read-only demonstration tool for local time.
-- Local transcript/settings persistence, backend health metrics and an offline app shell.
-- TypeScript and Node.js only. No Python, Docker, GPU server or paid TTS dependency.
-
-## Requirements
-
-- Node.js 20.11 or newer.
-- Chromium-based browser recommended.
-- A configured OpenAI-compatible LLM endpoint.
-- Microphone permission. Camera permission is optional.
+- One continuous infinite canvas shared by every node.
+- Semantic nodes represent chats, projects and learning threads; each keeps its own conversation and model context.
+- Nodes can be hidden, restored, deleted, connected and grouped without creating separate boards or chat sessions.
+- Connected nodes show graph edges on the canvas; selecting a node switches the active assistant context.
+- Each assistant request receives a bounded graph snapshot with node titles, kinds, groups, links and recent excerpts, so the agent can reason across related threads while maintaining the selected node's conversation history.
+- Existing local workspaces are migrated into nodes on the shared board the first time the updated app opens.
+- Drawing tools live in the application header and use Excalidraw's imperative API.
+- Workspace backgrounds: grid, dots or blank white.
+- Chat and Voice interaction modes, with Voice selected by default.
+- Profile popover contains OpenRouter settings and node management.
+- OpenRouter key remains server-side; the browser stores node and board state locally.
+- React + TypeScript + Vite + Node.
 
 ## Run locally
 
-Copy the environment example and add an API key and model name:
+Requirements: Node.js 20.11 or newer.
 
-    cp .env.example .env
+```bash
+cp .env.example .env
+# Add OPENROUTER_API_KEY and OPENROUTER_MODEL to .env
+npm install
+npm run dev
+```
 
-Set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL in the .env file. Then run:
+Open http://localhost:5173. For production-style local serving, run `npm run build && npm start`.
 
-    npm install
-    npm run dev
+## Semantic node model
 
-Open http://localhost:5173.
+The board is a single shared scene. A node owns its conversation history and metadata (kind, title, position, visibility, group and connections), not a separate drawing surface. Hide removes a node card from view; delete removes the semantic thread and its links while leaving drawn board content intact. Existing local workspaces are migrated by combining their canvas elements onto one board and retaining their chat histories as nodes.
 
-For production-style local serving:
+Future iterations can add typed relationships, nested/group summaries, references between nodes in model context, and agent-authored node creation.
 
-    npm run build
-    npm start
+## Agent tools
 
-The Node server serves the built application at http://localhost:8787.
+The server publishes OpenAI-compatible tools to OpenRouter. The browser executes approved canvas operations against the active Excalidraw API. Current tools include text, shape, arrow and flowchart creation; editing/deleting selected elements; clear, zoom-to-fit, board summary and local time.
 
-## Local Kokoro voice
+## Deployment and voice
 
-The TTS model is not downloaded at app startup. Press Start talking to load it. The app tries the GPU-oriented bundle when WebGPU exists, then falls back to the CPU-compatible model if that delegate fails. The first download is approximately 295 MB. Keep disk and RAM headroom; close other heavy tabs on a 4 GB PC.
+Set `OPENROUTER_API_KEY` as a server-side Vercel environment variable. Add authentication, per-user rate limits, quotas and durable storage before opening the service to untrusted users.
 
-The voice selector is populated from the active speech engine. Kokoro runs in the browser; generated audio is not sent to the LLM provider. If the local model fails to load, TalkToMe uses the browser/OS speech synthesis engine so the conversation can still speak. Browser voice quality and available voices vary by device.
-
-## Speech recognition
-
-Browser SpeechRecognition is the default. It restarts with bounded backoff after normal session endings and stops retrying on permission, capture or unsupported-language errors. Availability and whether audio is sent to a vendor service depend on the browser implementation; it is not guaranteed to be offline. Hosted STT remains an optional provider fallback.
-
-Hosted STT is optional. Set STT_BASE_URL, STT_API_KEY and STT_MODEL on the Node backend, then choose Hosted STT in settings. For compatible transcription APIs, STT_BASE_URL should be the full transcription endpoint URL. Hosted STT is not enabled by default.
-
-The MediaPipe Parakeet model investigated for local STT is about 615 MB before runtime overhead and has published mobile peak memory around 765–779 MB. It is deliberately not loaded by default on the 4 GB target because it can compete with Kokoro. See docs/architecture.md.
-
-## Provider configuration
-
-LLM_BASE_URL is the provider API base URL, usually ending in /v1. LLM_API_KEY and LLM_MODEL are read only by the Node backend. The backend appends /chat/completions unless the full endpoint is already supplied.
-
-Example values:
-- LLM_BASE_URL=https://api.openai.com/v1
-- LLM_API_KEY=your_key_here
-- LLM_MODEL=gpt-4o-mini
-
-Compatible providers can differ in their tool-call and token-limit support. Keys are never returned from /api/config.
-
-## Network exposure
-
-The backend and Vite development server bind to `127.0.0.1` by default. This keeps the unauthenticated LLM proxy local to the machine. Do not change `HOST` or `VITE_HOST` to a public interface or deploy this backend publicly without adding authentication, rate limiting and request quotas first.
-
-## Privacy and permissions
-
-- Microphone and camera are requested only after the user activates them.
-- Camera frames are processed locally. No face identity matching, camera upload or video recording exists.
-- Camera Off stops camera tracks and disposes the Face Detector.
-- Browser and hosted speech-recognition modes are clearly distinguished.
-- Hosted STT is disabled until server credentials are set.
-- LLM requests include recent conversation text. Use a provider whose data policy suits your needs.
-- Clear removes conversation history saved by this browser.
-
-## Architecture and performance
-
-Read docs/architecture.md for technical decisions and docs/performance.md for model sizes, cost formulas, hardware tests and current measurement status.
-
-This repository integration has not been tested on the N4020 / 4 GB target PC. Publisher model measurements are not TalkToMe application benchmarks.
-
-## Commands
-
-- npm run dev — start Vite and the Node API.
-- npm run check — run TypeScript validation.
-- npm test — run PhraseBuffer tests.
-- npm run build — type-check and build the frontend.
-- npm start — serve dist from the Node backend.
+Voice mode is selected by default. The microphone starts only after the user presses its control. Speech recognition uses browser speech recognition; speech output loads Kokoro on demand with browser speech-synthesis fallback.
