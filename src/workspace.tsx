@@ -849,7 +849,7 @@ function App() {
     kind: "terminal" | "browser" | "app",
     appId?: string,
     options: { focus?: boolean; x?: number; y?: number; name?: string } = {}
-  ): Promise<{ nodeId: string; status: string; title: string }> {
+  ): Promise<{ nodeId: string; status: string; title: string; error?: string }> {
     const index = workspaceRef.current.nodes.length;
     const appNames: Record<string, string> = { github: "GitHub", gmail: "Gmail", whatsapp: "WhatsApp", youtube: "YouTube", drive: "Google Drive", canva: "Canva" };
     const title = options.name || (kind === "terminal" ? "Terminal" : kind === "browser" ? "Browser" : (appNames[appId || "github"] || "App"));
