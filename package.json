@@ -4,11 +4,11 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.19.0"
+    "node": "22.x"
   },
   "scripts": {
     "dev": "concurrently -k \"tsx watch server/index.ts\" \"vite\"",
-    "build": "tsc --noEmit && vite build",
+    "build": "npm test && tsc --noEmit && vite build",
     "start": "tsx server/index.ts",
     "check": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts"
