@@ -415,7 +415,6 @@ function App() {
   const [profileTab, setProfileTab] = useState<"settings" | "nodes">("settings");
   const [activeTool, setActiveTool] = useState("selection");
   const [nodeCreateOpen, setNodeCreateOpen] = useState(false);
-  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
   const [inspectorNodeId, setInspectorNodeId] = useState<string | null>(null);
   const [executionToken, setExecutionToken] = useState(readExecutionToken);
   const [executionTokenInput, setExecutionTokenInput] = useState(readExecutionToken);
@@ -1309,11 +1308,6 @@ function App() {
   }
 
   function selectNode(id: string) {
-    if (connectingFromId) {
-      if (connectingFromId !== id) connectNodes(connectingFromId, id, "dependency");
-      else setConnectingFromId(null);
-      return;
-    }
     const selected = workspaceRef.current.nodes.find((node) => node.id === id);
     setActiveId(id);
     if (selected && ["terminal", "browser", "app"].includes(selected.kind)) {
@@ -1349,7 +1343,6 @@ function App() {
           };
         })
       }));
-      setConnectingFromId(null);
       setActiveId(toId);
       setNotice("Directed node connection created.");
       return { sourceNodeId: fromId, destinationNodeId: toId, type };
@@ -1384,7 +1377,6 @@ function App() {
         activeNodeId: previous.activeNodeId === id ? nodes[0].id : previous.activeNodeId
       };
     });
-    if (connectingFromId === id) setConnectingFromId(null);
     if (inspectorNodeId === id) setInspectorNodeId(null);
     setNotice("Workspace window removed. Any active resource session is left untouched.");
   }
@@ -1516,10 +1508,10 @@ function App() {
           <div className="node-create-wrap" ref={nodeCreateRef}>
             <button className="new-node-trigger" type="button" onClick={() => { setNodeCreateOpen((open) => !open); setWorkspaceMenuOpen(false); setProfileOpen(false); }} aria-expanded={nodeCreateOpen}><Icon name="plus"/><span>New node</span><Icon name="chevron"/></button>
             {nodeCreateOpen && <div className="node-create-menu" role="menu">
-              <div className="popover-kicker">CREATE A NODE</div>
-              <button role="menuitem" onClick={() => createNode("chat")}><Icon name="message"/><span><strong>Chat</strong><small>A conversation with its own context</small></span></button>
+              <div className="popover-kicker">CREATE A WORKSPACE WINDOW</div>
+              <button role="menuitem" onClick={() => createNode("chat")}><Icon name="message"/><span><strong>Conversation</strong><small>Express intent and build context</small></span></button>
               <button role="menuitem" onClick={() => createNode("project")}><Icon name="board"/><span><strong>Project</strong><small>Work, plan and build something</small></span></button>
-              <button role="menuitem" onClick={() => createNode("learning")}><Icon name="spark"/><span><strong>Learning</strong><small>Explore a topic and build knowledge</small></span></button>
+              <button role="menuitem" onClick={() => createNode("learning")}><Icon name="spark"/><span><strong>Research</strong><small>Explore a topic and organise findings</small></span></button>
               <div className="node-menu-divider"/>
               <button role="menuitem" onClick={() => createNode("terminal")}><Icon name="terminal"/><span><strong>Terminal</strong><small>{executionCapabilities?.providers?.terminal?.configured ? "E2B sandbox available" : "Requires E2B_API_KEY"}</small></span></button>
               <button role="menuitem" onClick={() => createNode("browser")}><Icon name="globe"/><span><strong>Browser</strong><small>{executionCapabilities?.providers?.browser?.configured ? "Browserbase available" : "Requires Browserbase credentials"}</small></span></button>
@@ -1622,7 +1614,7 @@ function App() {
                       </button>
                     </div>
                     <div className="settings-card execution-settings-card">
-                      <div className="setting-section-title">NODE EXECUTION ACCESS</div>
+                      <div className="setting-section-title">RESOURCE ACCESS</div>
                       <div className="setting-row"><span>Server execution gate</span><strong>{executionCapabilities?.executionGateConfigured ? "Configured" : "Not configured"}</strong></div>
                       <label className="setting-label" htmlFor="execution-token">Execution access token</label>
                       <input id="execution-token" className="model-search" type="password" value={executionTokenInput}
@@ -1663,14 +1655,14 @@ function App() {
                         <div key={node.id} className={(node.id === activeId ? "session-card selected" : "session-card") + (node.hidden ? " node-hidden" : "")}>
                           <button className="session-select" onClick={() => { if (node.hidden) toggleNodeHidden(node.id); selectNode(node.id); setProfileOpen(false); }}>
                             <span className="session-icon"><Icon name={node.kind === "learning" ? "spark" : node.kind === "project" ? "board" : "message"}/></span>
-                            <span className="session-meta"><strong>{node.title}</strong><small>{node.kind.toUpperCase()} · {node.messages.length} messages · {node.hidden ? "Hidden" : "Visible"}{node.groupId ? " · Grouped" : ""}</small></span>
+                            <span className="session-meta"><strong>{node.title}</strong><small>{node.kind.toUpperCase()} · {node.messages.length} messages · {node.hidden ? "Minimised" : "Visible"}</small></span>
                           </button>
                           <button className="session-delete" title={node.hidden ? "Restore window" : "Minimise window"} onClick={() => toggleNodeHidden(node.id)}><Icon name={node.hidden ? "eye" : "eyeOff"}/></button>
                           <button className="session-delete" title="Delete node" onClick={() => deleteNode(node.id)}><Icon name="trash"/></button>
                         </div>
                       ))}
                     </div>
-                    <p className="storage-note">Nodes and their conversations are saved locally. The whiteboard itself is shared by every node.</p>
+                    <p className="storage-note">Workspace windows and conversations autosave in this browser. The planned Rust desktop build will move durable data into the user’s local application.</p>
                   </div>                )}
               </div>
             )}
@@ -1750,7 +1742,7 @@ function App() {
                 : node.kind === "app" ? String(node.execution.provider || "APP CONNECTOR").toUpperCase() : "";
               return <article key={node.id}
                 className={"semantic-node node-window kind-" + node.kind + (node.id === activeId ? " selected" : "") + (resourceNode ? " execution-node" : "")}
-                style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, width: node.width || 264, transform: `scale(${zoom})` }}
+                style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, width: 264, transform: `scale(${zoom})` }}
                 onClick={() => selectNode(node.id)} role="button" tabIndex={0}
                 aria-label={`Open ${kindLabel.toLowerCase()} window ${node.title}`}
                 onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(node.id); } }}>
