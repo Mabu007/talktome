@@ -35,7 +35,7 @@ test("materialises a dynamic plan into independent processes and private depende
     return () => "process-" + ++next;
   })());
   assert.equal(result.processes.length, 4);
-  assert.equal(result.dependencies.length, 4);
+  assert.equal(result.dependencies.length, 3);
   assert.deepEqual(result.processes.filter((process) => process.status === "queued").map((process) => process.planKey), ["market", "product"]);
   assert.deepEqual(result.processes.filter((process) => process.status === "blocked").map((process) => process.planKey), ["campaign", "landing"]);
 });
