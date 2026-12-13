@@ -14,7 +14,8 @@ import type { Brief, BriefVersion, Process, ProcessDependency, ProposedProcess }
 function fixture() {
   const brief: Brief = {
     id: "brief-1", workspaceId: "workspace-1", title: "Campaign research",
-    status: "draft", currentVersionId: "version-1", createdBy: "user-1",
+    status: "draft", creationMethod: "manual", originConversationId: null,
+    currentVersionId: "version-1", createdBy: "user-1",
     createdAt: 100, updatedAt: 100, archivedAt: null
   };
   const version: BriefVersion = {
@@ -35,7 +36,7 @@ function fixture() {
 
 function processFixture(status: Process["status"] = "queued"): Process {
   return {
-    id: "process-1", workspaceId: "workspace-1", executionRunId: "run-1",
+    id: "process-1", planKey: "research", workspaceId: "workspace-1", executionRunId: "run-1",
     briefId: "brief-1", briefVersionId: "version-1", name: "Research",
     description: "Collect evidence", inputs: {}, expectedOutputs: ["Report"],
     requiredResources: ["browser"], status,
