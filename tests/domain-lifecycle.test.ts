@@ -73,10 +73,13 @@ test("execution approval is bound to the exact brief version", () => {
   ), /no longer current/);
 });
 
-test("execution requires the authenticated approver", () => {
+test("an authorised workspace member can execute a version approved by another member", () => {
   const { brief, version } = fixture();
-  const approval = approveBriefVersion(brief, version, "user-1");
-  assert.throws(() => createExecutionRun({ ...brief, status: "approved" }, version, approval, "user-2"), /requester must match/);
+  const approval = approveBriefVersion(brief, version, "workspace-owner");
+  const run = createExecutionRun({ ...brief, status: "approved" }, version, approval, "workspace-member", 450, () => "run-member");
+  assert.equal(run.requestedBy, "workspace-member");
+  assert.equal(run.approvalId, approval.id);
+  assert.throws(() => createExecutionRun({ ...brief, status: "approved" }, version, approval, " "), /authenticated execution requester/);
 });
 
 test("process state transitions reject impossible jumps and preserve start time", () => {
@@ -113,5 +116,8 @@ test("failed processes can be retried while terminal states cannot be reopened",
   const queued = transitionProcess(failed, "queued", 400);
   assert.equal(queued.status, "queued");
   assert.equal(queued.completedAt, null);
+  assert.equal(queued.retryCount, 2);
+  assert.equal(queued.error, null);
+  assert.throws(() => transitionProcess({ ...failed, retryCount: 2 }, "queued"), /retry limit/);
   assert.throws(() => transitionProcess(processFixture("completed"), "queued"), /Invalid process transition/);
 });

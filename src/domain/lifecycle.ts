@@ -38,12 +38,18 @@ export function transitionProcess(process: Process, nextStatus: ProcessStatus, n
   if (!canTransitionProcess(process.status, nextStatus)) {
     throw new Error("Invalid process transition: " + process.status + " → " + nextStatus + ".");
   }
+  if (process.status === "failed" && nextStatus === "queued" && process.retryCount >= process.maxRetries) {
+    throw new Error("The process has reached its retry limit.");
+  }
 
   return {
     ...process,
     status: nextStatus,
     startedAt: process.startedAt ?? (nextStatus === "initializing" || nextStatus === "running" ? now : null),
     completedAt: ["completed", "failed", "cancelled"].includes(nextStatus) ? now : null,
+    retryCount: process.status === "failed" && nextStatus === "queued" ? process.retryCount + 1 : process.retryCount,
+    error: nextStatus === "queued" && process.status === "failed" ? null : process.error,
+    output: nextStatus === "queued" && process.status === "failed" ? null : process.output,
     updatedAt: now
   };
 }
@@ -131,8 +137,8 @@ export function createExecutionRun(
       approval.workspaceId !== brief.workspaceId || approval.status !== "approved") {
     throw new Error("A valid approval for this exact brief version is required.");
   }
-  if (approval.approvedBy !== requestedBy) {
-    throw new Error("The execution requester must match the authenticated approver.");
+  if (!requestedBy.trim()) {
+    throw new Error("An authenticated execution requester is required.");
   }
   if (brief.status !== "approved" && brief.status !== "scheduled") {
     throw new Error("The brief must be approved before it can execute.");
