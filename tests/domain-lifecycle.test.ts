@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   approveBriefVersion,
   createExecutionRun,
+  transitionExecutionRun,
   createNextBriefVersion,
   isProcessReady,
   transitionProcess,
@@ -47,6 +48,8 @@ function processFixture(status: Process["status"] = "queued"): Process {
 test("brief edits create a new immutable version and invalidate approval state", () => {
   const { brief, version } = fixture();
   const edited = createNextBriefVersion(brief, version, { objective: "Research and compare the market" }, "user-1", 200, () => "version-2");
+  edited.version.requirements.push("Add pricing analysis");
+  assert.deepEqual(version.requirements, ["Research competitors"]);
   assert.equal(version.objective, "Research the market");
   assert.equal(edited.version.version, 2);
   assert.equal(edited.version.objective, "Research and compare the market");
@@ -68,6 +71,8 @@ test("execution approval is bound to the exact brief version", () => {
   assert.equal(run.briefVersionId, "version-1");
   assert.equal(run.approvalId, "approval-1");
   assert.equal(run.planSnapshot.briefVersion, 1);
+  assert.deepEqual(run.planSnapshot.constraints, ["No paid ads"]);
+  assert.deepEqual(run.planSnapshot.deliverables, ["Research report"]);
   assert.throws(() => createExecutionRun(
     { ...approvedBrief, currentVersionId: "version-2" }, version, approval, "user-1"
   ), /no longer current/);
@@ -120,4 +125,17 @@ test("failed processes can be retried while terminal states cannot be reopened",
   assert.equal(queued.error, null);
   assert.throws(() => transitionProcess({ ...failed, retryCount: 2 }, "queued"), /retry limit/);
   assert.throws(() => transitionProcess(processFixture("completed"), "queued"), /Invalid process transition/);
+});
+
+
+test("execution run lifecycle is explicit and terminal states cannot restart", () => {
+  const { brief, version } = fixture();
+  const approval = approveBriefVersion(brief, version, "user-1");
+  let run = createExecutionRun({ ...brief, status: "approved" }, version, approval, "user-1");
+  run = transitionExecutionRun(run, "initializing", 500);
+  run = transitionExecutionRun(run, "running", 600);
+  run = transitionExecutionRun(run, "completed", 700);
+  assert.equal(run.startedAt, 500);
+  assert.equal(run.completedAt, 700);
+  assert.throws(() => transitionExecutionRun(run, "running"), /Invalid execution transition/);
 });

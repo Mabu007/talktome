@@ -145,10 +145,16 @@ export interface Process {
 export interface ExecutionPlanSnapshot {
   briefTitle: string;
   objective: string;
+  background: string;
   briefVersion: number;
+  requirements: string[];
+  constraints: string[];
+  deliverables: string[];
   processes: ProposedProcess[];
   requiredResources: string[];
   successCriteria: string[];
+  approvalRequirements: string[];
+  executionConfig: Record<string, JsonValue>;
 }
 
 export interface ExecutionRun {
@@ -251,6 +257,7 @@ export interface Automation {
   workspaceId: EntityId;
   briefId: EntityId;
   approvedBriefVersionId: EntityId;
+  approvalId: EntityId;
   status: AutomationStatus;
   trigger: AutomationTrigger;
   timeZone: string;

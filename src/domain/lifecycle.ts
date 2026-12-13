@@ -3,6 +3,7 @@ import type {
   Brief,
   BriefVersion,
   ExecutionRun,
+  ExecutionStatus,
   Process,
   ProcessDependency,
   ProcessStatus,
@@ -82,6 +83,20 @@ export function createNextBriefVersion(
     ...changes,
     id: createId(),
     version: current.version + 1,
+    requirements: [...(changes.requirements ?? current.requirements)],
+    constraints: [...(changes.constraints ?? current.constraints)],
+    deliverables: [...(changes.deliverables ?? current.deliverables)],
+    proposedProcesses: (changes.proposedProcesses ?? current.proposedProcesses).map((process) => ({
+      ...process,
+      inputs: [...process.inputs],
+      expectedOutputs: [...process.expectedOutputs],
+      requiredResources: [...process.requiredResources],
+      dependsOnKeys: [...process.dependsOnKeys]
+    })),
+    requiredResources: [...(changes.requiredResources ?? current.requiredResources)],
+    successCriteria: [...(changes.successCriteria ?? current.successCriteria)],
+    approvalRequirements: [...(changes.approvalRequirements ?? current.approvalRequirements)],
+    executionConfig: JSON.parse(JSON.stringify(changes.executionConfig ?? current.executionConfig)) as BriefVersion["executionConfig"],
     createdBy,
     createdAt: now,
     changeSummary: "Updated brief"
@@ -162,10 +177,16 @@ export function createExecutionRun(
     planSnapshot: {
       briefTitle: version.title,
       objective: version.objective,
+      background: version.background,
       briefVersion: version.version,
+      requirements: [...version.requirements],
+      constraints: [...version.constraints],
+      deliverables: [...version.deliverables],
       processes,
       requiredResources: [...version.requiredResources],
-      successCriteria: [...version.successCriteria]
+      successCriteria: [...version.successCriteria],
+      approvalRequirements: [...version.approvalRequirements],
+      executionConfig: JSON.parse(JSON.stringify(version.executionConfig)) as BriefVersion["executionConfig"]
     },
     requestedBy,
     createdAt: now,
@@ -214,4 +235,32 @@ export function validateProcessPlan(processes: ProposedProcess[]): string[] {
   for (const process of processes) visit(process.key);
 
   return [...new Set(errors)];
+}
+
+
+const executionTransitions: Record<ExecutionStatus, readonly ExecutionStatus[]> = {
+  queued: ["initializing", "cancelled"],
+  initializing: ["running", "waiting", "failed", "cancelled"],
+  running: ["waiting", "completed", "failed", "cancelled"],
+  waiting: ["running", "failed", "cancelled"],
+  completed: [],
+  failed: [],
+  cancelled: []
+};
+
+export function canTransitionExecutionRun(from: ExecutionStatus, to: ExecutionStatus): boolean {
+  return executionTransitions[from].includes(to);
+}
+
+export function transitionExecutionRun(run: ExecutionRun, nextStatus: ExecutionStatus, now = Date.now()): ExecutionRun {
+  if (!canTransitionExecutionRun(run.status, nextStatus)) {
+    throw new Error("Invalid execution transition: " + run.status + " → " + nextStatus + ".");
+  }
+
+  return {
+    ...run,
+    status: nextStatus,
+    startedAt: run.startedAt ?? (nextStatus === "initializing" || nextStatus === "running" ? now : null),
+    completedAt: ["completed", "failed", "cancelled"].includes(nextStatus) ? now : null
+  };
 }
