@@ -8,6 +8,13 @@ import { AudioPlaybackController } from "./audio-playback";
 import { KokoroSpeechProvider } from "./tts/kokoro";
 import { VoiceInputController } from "./voice-input";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
+import {
+  createExecutionRecord, makeExecutionLog,
+  type ExecutionRecord, type ExecutionState, type NodeKind, type WorkspaceEdge, type EdgeType
+} from "./nodes/types";
+import { addDirectedEdge, dependenciesForNode, hasDependencyPath, migrateLegacyEdges, removeNodeEdges, removeDirectedEdge, topologicalNodeIds } from "./nodes/graph";
+import { NodeRuntimeClient, readExecutionToken, writeExecutionToken } from "./nodes/runtime-client";
+import { ExecutionNodeInspector } from "./nodes/inspector";
 
 type CanvasApi = {
   getSceneElements: () => any[];
@@ -25,14 +32,15 @@ type LlmMessage = {
   tool_call_id?: string;
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 };
-type NodeKind = "project" | "chat" | "learning";
 type Session = {
-  id: string; title: string; kind: NodeKind; updatedAt: number;
-  x: number; y: number; hidden: boolean; groupId: string | null; connections: string[];
+  id: string; title: string; kind: NodeKind; createdAt: number; updatedAt: number;
+  x: number; y: number; width: number; height: number;
+  hidden: boolean; groupId: string | null; connections: string[];
   messages: DisplayMessage[]; history: LlmMessage[];
+  execution: ExecutionRecord;
 };
 type WorkspaceData = {
-  id: string; activeNodeId: string; nodes: Session[];
+  id: string; activeNodeId: string; nodes: Session[]; edges: WorkspaceEdge[];
   board: { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
 };
 type OpenRouterModel = {
@@ -62,28 +70,44 @@ function readBackgroundPreference(): BackgroundMode {
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
+function isNodeKind(value: unknown): value is NodeKind {
+  return ["chat", "project", "learning", "terminal", "browser", "app"].includes(String(value));
+}
 function makeSession(title = "New chat", kind: NodeKind = "chat", x = 160, y = 160): Session {
-  return { id: crypto.randomUUID(), title, kind, updatedAt: Date.now(), x, y, hidden: false, groupId: null, connections: [], messages: [], history: [] };
+  const now = Date.now();
+  return {
+    id: crypto.randomUUID(), title, kind, createdAt: now, updatedAt: now,
+    x, y, width: kind === "terminal" || kind === "browser" ? 270 : 232, height: 150,
+    hidden: false, groupId: null, connections: [], messages: [], history: [],
+    execution: createExecutionRecord(kind)
+  };
 }
 function loadWorkspace(): WorkspaceData {
   try {
     const saved = JSON.parse(localStorage.getItem(WORKSPACE_KEY) || "null");
     if (saved && Array.isArray(saved.nodes) && saved.board) {
-      const nodes = saved.nodes.map((item: Partial<Session>, index: number) => ({
-        ...makeSession(item.title || `Node ${index + 1}`, item.kind === "project" || item.kind === "learning" ? item.kind : "chat"),
-        ...item,
-        kind: item.kind === "project" || item.kind === "learning" ? item.kind : "chat",
-        x: Number.isFinite(item.x) ? Number(item.x) : 160 + (index % 3) * 340,
-        y: Number.isFinite(item.y) ? Number(item.y) : 150 + Math.floor(index / 3) * 230,
-        hidden: Boolean(item.hidden), groupId: typeof item.groupId === "string" ? item.groupId : null,
-        connections: Array.isArray(item.connections) ? item.connections : [],
-        messages: Array.isArray(item.messages) ? item.messages : [], history: Array.isArray(item.history) ? item.history : []
-      })) as Session[];
+      const nodes: Session[] = saved.nodes.map((item: Partial<Session>, index: number) => {
+        const kind: NodeKind = isNodeKind(item.kind) ? item.kind : "chat";
+        const base = makeSession(item.title || `Node ${index + 1}`, kind);
+        return {
+          ...base, ...item, kind,
+          createdAt: Number(item.createdAt) || Number(item.updatedAt) || base.createdAt,
+          width: Number(item.width) || base.width, height: Number(item.height) || base.height,
+          x: Number.isFinite(item.x) ? Number(item.x) : 160 + (index % 3) * 340,
+          y: Number.isFinite(item.y) ? Number(item.y) : 150 + Math.floor(index / 3) * 230,
+          hidden: Boolean(item.hidden), groupId: typeof item.groupId === "string" ? item.groupId : null,
+          connections: Array.isArray(item.connections) ? item.connections : [],
+          messages: Array.isArray(item.messages) ? item.messages : [],
+          history: Array.isArray(item.history) ? item.history : [],
+          execution: item.execution && typeof item.execution === "object" ? item.execution : createExecutionRecord(kind)
+        } as Session;
+      });
       const first = nodes[0] || makeSession("Start here");
       return {
         id: saved.id || crypto.randomUUID(),
         activeNodeId: nodes.some((node) => node.id === saved.activeNodeId) ? saved.activeNodeId : first.id,
         nodes: nodes.length ? nodes : [first],
+        edges: Array.isArray(saved.edges) ? saved.edges : migrateLegacyEdges(nodes),
         board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [], appState: saved.board.appState || {}, files: saved.board.files || {} }
       };
     }
@@ -100,11 +124,11 @@ function loadWorkspace(): WorkspaceData {
         ...element, x: (Number(element.x) || 0) + (index % 3) * 900, y: (Number(element.y) || 0) + Math.floor(index / 3) * 700
       })));
       const files = Object.assign({}, ...legacy.map((item: any) => item.files || {}));
-      return { id: crypto.randomUUID(), activeNodeId: nodes[0].id, nodes, board: { elements, appState: legacy[0]?.appState || {}, files } };
+      return { id: crypto.randomUUID(), activeNodeId: nodes[0].id, nodes, edges: [], board: { elements, appState: legacy[0]?.appState || {}, files } };
     }
   } catch { /* recover with an empty workspace */ }
   const node = makeSession("Start here", "chat", 180, 160);
-  return { id: crypto.randomUUID(), activeNodeId: node.id, nodes: [node], board: { elements: [], appState: {}, files: {} } };
+  return { id: crypto.randomUUID(), activeNodeId: node.id, nodes: [node], edges: [], board: { elements: [], appState: {}, files: {} } };
 }
 
 function readModelPreference(): string {
@@ -147,6 +171,9 @@ function Icon({ name }: { name: string }) {
     dots: <><circle cx="5" cy="5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="19" cy="5" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="19" r="1"/><circle cx="12" cy="19" r="1"/><circle cx="19" cy="19" r="1"/></>,
     blank: <><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h10v10H7z"/></>,
     stop: <rect x="6" y="6" width="12" height="12" rx="2"/>,
+    terminal: <><path d="m4 6 6 5-6 5"/><path d="M12 16h8"/><rect x="2.5" y="3" width="19" height="18" rx="2"/></>,
+    globe: <><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></>,
+    app: <><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></>,
     eye: <><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></>,
     eyeOff: <><path d="m3 3 18 18"/><path d="M10.6 6.2A10.5 10.5 0 0 1 12 6c6.3 0 9.5 6 9.5 6a16 16 0 0 1-3.2 3.8M6.2 6.3C3.8 7.9 2.5 12 2.5 12s3.2 6 9.5 6c1.4 0 2.6-.3 3.7-.8"/></>
   };
@@ -173,8 +200,10 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
 
   const appendSkeletons = (skeletons: any[]) => {
     const created = convertToExcalidrawElements(skeletons, { regenerateIds: false });
-    api.updateScene({ elements: [...current, ...created] });
-    api.scrollToContent?.(created, { fitToContent: true, animate: true });
+    const latest = api.getSceneElements();
+    const next = [...latest, ...created];
+    api.updateScene({ elements: next, captureUpdate: "IMMEDIATELY" } as any);
+    if (created.length) api.scrollToContent?.(next, { fitToContent: true, animate: true });
     return { created: created.length, elementIds: created.map((element: any) => element.id) };
   };
 
@@ -280,20 +309,31 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
       if (typeof args.backgroundColor === "string") changes.backgroundColor = args.backgroundColor;
       if (typeof args.opacity === "number") changes.opacity = bounded(args.opacity, 100, 10, 100);
       if (!Object.keys(changes).length && !deltaX && !deltaY) return { error: "No supported changes were supplied." };
+      const latest = api.getSceneElements();
       api.updateScene({
-        elements: current.map((element) => selectedIds.has(element.id) ? { ...element, ...changes, x: element.x + deltaX, y: element.y + deltaY, version: (element.version || 0) + 1 } : element)
-      });
+        elements: latest.map((element) => selectedIds.has(element.id)
+          ? { ...element, ...changes, x: element.x + deltaX, y: element.y + deltaY, version: (element.version || 0) + 1, versionNonce: Math.floor(Math.random() * 0x7fffffff), updated: Date.now() }
+          : element),
+        captureUpdate: "IMMEDIATELY"
+      } as any);
       return { updated: selectedIds.size, changes };
     }
     case "board_delete_selected": {
       const selected = api.getAppState()?.selectedElementIds || {};
       const selectedIds = new Set(Object.keys(selected).filter((id) => selected[id]));
       if (!selectedIds.size) return { deleted: 0, message: "Nothing is selected." };
-      api.updateScene({ elements: current.filter((element) => !selectedIds.has(element.id)) });
+      const latest = api.getSceneElements();
+      const now = Date.now();
+      api.updateScene({
+        elements: latest.map((element) => selectedIds.has(element.id)
+          ? { ...element, isDeleted: true, version: (element.version || 0) + 1, versionNonce: Math.floor(Math.random() * 0x7fffffff), updated: now }
+          : element),
+        captureUpdate: "IMMEDIATELY"
+      } as any);
       return { deleted: selectedIds.size };
     }
     case "board_clear":
-      api.updateScene({ elements: [] });
+      api.updateScene({ elements: [], appState: { selectedElementIds: {} }, captureUpdate: "IMMEDIATELY" } as any);
       return { cleared: true };
     case "board_zoom_to_fit":
       api.scrollToContent?.(current, { fitToContent: true, animate: true });
@@ -376,6 +416,14 @@ function App() {
   const [activeTool, setActiveTool] = useState("selection");
   const [nodeCreateOpen, setNodeCreateOpen] = useState(false);
   const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
+  const [inspectorNodeId, setInspectorNodeId] = useState<string | null>(null);
+  const [executionToken, setExecutionToken] = useState(readExecutionToken);
+  const [executionTokenInput, setExecutionTokenInput] = useState(readExecutionToken);
+  const [executionCapabilities, setExecutionCapabilities] = useState<Record<string, any> | null>(null);
+  const [executionBusyNodeId, setExecutionBusyNodeId] = useState<string | null>(null);
+  const dragNodeRef = useRef<{ id: string; pointerId: number; startX: number; startY: number; nodeX: number; nodeY: number } | null>(null);
+  const runtimeClientRef = useRef(new NodeRuntimeClient());
+  const workspaceRef = useRef(workspace);
   const [viewTransform, setViewTransform] = useState({ scrollX: 0, scrollY: 0, zoom: 1 });
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("Microphone off");
@@ -407,6 +455,7 @@ function App() {
   const playbackRef = useRef<AudioPlaybackController | null>(null);
   const voicePromptRef = useRef<(text: string) => void>(() => undefined);
   const activeSession = sessions.find((session) => session.id === activeId) || sessions[0];
+  const inspectorNode = sessions.find((session) => session.id === inspectorNodeId) || null;
   const setActiveId = useCallback((id: string) => setWorkspace((previous) => ({ ...previous, activeNodeId: id })), []);
   const updateSession = useCallback((id: string, updater: (session: any) => any) => {
     setWorkspace((previous) => {
@@ -432,25 +481,34 @@ function App() {
         hidden: node.hidden,
         groupId: node.groupId,
         connectedNodeIds: node.connections,
+        execution: node.execution ? {
+          status: node.execution.status,
+          provider: node.execution.provider,
+          taskId: node.execution.taskId,
+          output: typeof node.execution.outputData === "string" ? node.execution.outputData.slice(0, 400) : node.execution.outputData == null ? null : JSON.stringify(node.execution.outputData).slice(0, 400),
+          error: node.execution.error
+        } : undefined,
         recentContext: node.messages.slice(-2).map((message) => ({
           role: message.role,
           excerpt: message.content.slice(0, 180)
         }))
       }));
     return JSON.stringify({
-      description: "One continuous workspace. Nodes are semantic threads within the same workspace, not separate workspaces.",
+      description: "One visual workspace. Chat threads and real execution nodes share a persistent graph. Execution nodes are backed by provider sessions, not simulated cards.",
       activeNodeId: workspace.activeNodeId,
       totalNodeCount: workspace.nodes.length,
       includedRecentNodes: nodes.length,
-      nodes
+      nodes,
+      directedEdges: workspace.edges
     });
-  }, [workspace.activeNodeId, workspace.nodes]);
+  }, [workspace.activeNodeId, workspace.nodes, workspace.edges]);
 
   useEffect(() => {
     if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) setActiveId(sessions[0].id);
   }, [activeId, sessions, setActiveId]);
 
   useEffect(() => {
+    workspaceRef.current = workspace;
     try {
       localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
     } catch {
@@ -554,6 +612,9 @@ function App() {
       .then((response) => response.json())
       .then((data) => setProviderConfigured(Boolean(data.llmConfigured)))
       .catch(() => setProviderConfigured(false));
+    void runtimeClientRef.current.capabilities()
+      .then(setExecutionCapabilities)
+      .catch(() => setExecutionCapabilities(null));
     void refreshModels();
   }, []);
 
@@ -717,6 +778,248 @@ function App() {
     }), 450);
   }, [activeSession?.id, backgroundMode]);
 
+  function commitWorkspace(updater: (previous: WorkspaceData) => WorkspaceData) {
+    setWorkspace((previous) => {
+      const next = updater(previous);
+      workspaceRef.current = next;
+      return next;
+    });
+  }
+
+  function patchExecution(nodeId: string, patch: Partial<ExecutionRecord>) {
+    commitWorkspace((previous) => ({
+      ...previous,
+      nodes: previous.nodes.map((node) => node.id === nodeId
+        ? { ...node, execution: { ...node.execution, ...patch }, updatedAt: Date.now() }
+        : node)
+    }));
+  }
+
+  function appendExecutionLog(nodeId: string, message: string, level: "info" | "stdout" | "stderr" | "warning" | "error" = "info") {
+    if (!message) return;
+    commitWorkspace((previous) => ({
+      ...previous,
+      nodes: previous.nodes.map((node) => node.id === nodeId
+        ? { ...node, updatedAt: Date.now(), execution: { ...node.execution, logs: [...node.execution.logs, makeExecutionLog(message, level)].slice(-240) } }
+        : node)
+    }));
+  }
+
+  function applyExecutionResult(nodeId: string, action: string, result: Record<string, any>) {
+    commitWorkspace((previous) => ({
+      ...previous,
+      nodes: previous.nodes.map((node) => {
+        if (node.id !== nodeId) return node;
+        const current = node.execution || createExecutionRecord(node.kind);
+        const metadata = { ...current.metadata };
+        if (result.session && typeof result.session === "object") metadata.runtimeSession = result.session;
+        if (result.metadata && typeof result.metadata === "object") Object.assign(metadata, result.metadata);
+        if (typeof result.debuggerFullscreenUrl === "string") metadata.debuggerFullscreenUrl = result.debuggerFullscreenUrl;
+        if (typeof result.url === "string") metadata.currentUrl = result.url;
+        if (typeof result.title === "string") metadata.pageTitle = result.title;
+        if (typeof result.text === "string") metadata.pageText = result.text;
+        if (typeof result.screenshotBase64 === "string") metadata.screenshotDataUrl = "data:" + String(result.mimeType || "image/jpeg") + ";base64," + result.screenshotBase64;
+        if (result.confirmationRequired && typeof result.command === "string") metadata.pendingCommand = result.command;
+        else if (action === "terminal_run") delete metadata.pendingCommand;
+        if (action !== "create") {
+          metadata.lastActionStatus = result.status === "waiting" ? "waiting"
+            : result.status === "failed" ? "failed"
+            : result.status === "cancelled" ? "cancelled" : "completed";
+          metadata.lastActionAt = Date.now();
+        }
+        const session = result.session && typeof result.session === "object" ? result.session as Record<string, unknown> : null;
+        const sessionId = session ? String(session.sandboxId || session.browserSessionId || current.sessionId || "") : current.sessionId;
+        let status = (result.status || current.status) as ExecutionState;
+        if (node.kind === "terminal" && action === "terminal_run" && result.status === "completed") status = "running";
+        const logs = [...current.logs];
+        if (result.streamed !== true) {
+          if (typeof result.output === "string" && result.output) logs.push(makeExecutionLog(result.output, "stdout"));
+          else {
+            if (typeof result.stdout === "string" && result.stdout) logs.push(makeExecutionLog(result.stdout, "stdout"));
+            if (typeof result.stderr === "string" && result.stderr) logs.push(makeExecutionLog(result.stderr, "stderr"));
+          }
+        }
+        if (typeof result.message === "string" && result.message) logs.push(makeExecutionLog(result.message, "info"));
+        const outputData = result.result !== undefined ? result.result
+          : (action === "terminal_run" || action === "browser_inspect" || action === "app_execute") ? result
+          : current.outputData;
+        return {
+          ...node, updatedAt: Date.now(),
+          execution: {
+            ...current, status, sessionId, metadata, outputData,
+            error: result.error || (result.confirmationRequired ? result.message || "Confirmation required." : null),
+            logs: logs.slice(-240)
+          }
+        };
+      })
+    }));
+  }
+
+  async function createExecutionNode(
+    kind: "terminal" | "browser" | "app",
+    appId?: string,
+    options: { focus?: boolean; x?: number; y?: number; name?: string } = {}
+  ): Promise<{ nodeId: string; status: string; title: string; error?: string }> {
+    const index = workspaceRef.current.nodes.length;
+    const appNames: Record<string, string> = { github: "GitHub", gmail: "Gmail", whatsapp: "WhatsApp", youtube: "YouTube", drive: "Google Drive", canva: "Canva" };
+    const title = options.name || (kind === "terminal" ? "Terminal" : kind === "browser" ? "Browser" : (appNames[appId || "github"] || "App"));
+    const node = makeSession(title, kind, options.x ?? (180 + (index % 3) * 350), options.y ?? (150 + Math.floor(index / 3) * 245));
+    node.execution = { ...createExecutionRecord(kind, appId), status: "initializing", taskId: crypto.randomUUID() };
+    commitWorkspace((previous) => ({
+      ...previous,
+      nodes: [...previous.nodes, node],
+      activeNodeId: options.focus === false ? previous.activeNodeId : node.id
+    }));
+    if (options.focus !== false) {
+      setInspectorNodeId(node.id);
+      setPanel(null);
+      setProfileOpen(false);
+    }
+    setNodeCreateOpen(false);
+    setExecutionBusyNodeId(node.id);
+    appendExecutionLog(node.id, "Requesting " + (kind === "app" ? "application connector" : kind + " environment") + "…");
+    try {
+      const result = await runtimeClientRef.current.create({ nodeId: node.id, kind, appId, displayName: title });
+      applyExecutionResult(node.id, "create", result);
+      setNotice(title + " node created · " + String(result.status || "ready"));
+      return { nodeId: node.id, status: String(result.status || "running"), title };
+    } catch (error) {
+      const e = error as Error & { code?: string };
+      const waiting = ["provider_not_configured", "execution_gate_not_configured", "unauthorized", "integration_unavailable"].includes(String(e.code));
+      patchExecution(node.id, { status: waiting ? "waiting" : "failed", error: e.message || "The execution environment could not be created." });
+      appendExecutionLog(node.id, e.message || "The execution environment could not be created.", "error");
+      setNotice(title + " node created, but its provider is unavailable.");
+      return { nodeId: node.id, status: waiting ? "waiting" : "failed", title, error: e.message };
+    } finally {
+      setExecutionBusyNodeId(null);
+    }
+  }
+
+  async function performNodeAction(nodeId: string, action: string, args: Record<string, unknown> = {}): Promise<Record<string, any>> {
+    const node = workspaceRef.current.nodes.find((item) => item.id === nodeId);
+    if (!node || !["terminal", "browser", "app"].includes(node.kind)) throw new Error("Execution node not found.");
+    if (!executionToken) throw new Error("Enter the execution access token in Settings before using execution nodes.");
+    const pendingDependencies = dependenciesForNode(workspaceRef.current.edges, nodeId)
+      .filter((dependencyId) => {
+        const source = workspaceRef.current.nodes.find((item) => item.id === dependencyId);
+        return source?.execution.status !== "completed" && source?.execution.metadata.lastActionStatus !== "completed";
+      });
+    if (pendingDependencies.length) {
+      const names = pendingDependencies.map((id) => workspaceRef.current.nodes.find((item) => item.id === id)?.title || id);
+      throw new Error("Waiting for upstream node dependencies to complete: " + names.join(", "));
+    }
+    const session = (node.execution.metadata.runtimeSession || {}) as Record<string, unknown>;
+    setExecutionBusyNodeId(nodeId);
+    try {
+      let streamed = false;
+      const result = await runtimeClientRef.current.action({
+        nodeId,
+        kind: node.kind as "terminal" | "browser" | "app",
+        session,
+        action,
+        args
+      }, (event) => {
+        const output = typeof event.text === "string" ? event.text : "";
+        if (!output) return;
+        streamed = true;
+        appendExecutionLog(nodeId, output, event.stream === "stderr" ? "stderr" : "stdout");
+      });
+      applyExecutionResult(nodeId, action, streamed ? { ...result, streamed: true } : result);
+      return result;
+    } catch (error) {
+      const e = error as Error & { code?: string };
+      const waiting = ["provider_not_configured", "execution_gate_not_configured", "unauthorized", "integration_unavailable"].includes(String(e.code));
+      patchExecution(nodeId, { status: waiting ? "waiting" : "failed", error: e.message || "Node operation failed." });
+      appendExecutionLog(nodeId, e.message || "Node operation failed.", "error");
+      throw error;
+    } finally {
+      setExecutionBusyNodeId(null);
+    }
+  }
+
+  function saveExecutionToken() {
+    writeExecutionToken(executionTokenInput);
+    setExecutionToken(executionTokenInput.trim());
+    setNotice(executionTokenInput.trim() ? "Execution token saved for this browser tab." : "Execution token cleared.");
+  }
+
+  async function executeWorkspaceTool(api: CanvasApi, call: ToolCall): Promise<unknown> {
+    const args = parseToolArguments(call.arguments);
+    switch (call.name) {
+      case "workspace_create_node": {
+        const kind = args.kind === "browser" || args.kind === "app" ? args.kind : "terminal";
+        return createExecutionNode(kind, typeof args.appId === "string" ? args.appId : undefined, {
+          focus: false,
+          x: typeof args.x === "number" ? args.x : undefined,
+          y: typeof args.y === "number" ? args.y : undefined,
+          name: typeof args.name === "string" ? args.name : undefined
+        });
+      }
+      case "workspace_connect_nodes": {
+        const result = connectNodes(
+          String(args.sourceNodeId || ""),
+          String(args.destinationNodeId || ""),
+          args.type === "data" || args.type === "reference" ? args.type : "dependency"
+        );
+        return result ? { connected: true, ...result } : { error: "The requested node connection was rejected." };
+      }
+      case "workspace_pass_output": {
+        const sourceNodeId = String(args.sourceNodeId || "");
+        const destinationNodeId = String(args.destinationNodeId || "");
+        const current = workspaceRef.current;
+        const source = current.nodes.find((node) => node.id === sourceNodeId);
+        const destination = current.nodes.find((node) => node.id === destinationNodeId);
+        if (!source || !destination) return { error: "Both source and destination nodes must exist." };
+        const key = typeof args.key === "string" && args.key.trim() ? args.key.slice(0, 100) : "upstreamOutput";
+        const output = source.execution.outputData;
+        const edges = addDirectedEdge(current.edges, sourceNodeId, destinationNodeId, "data");
+        commitWorkspace((previous) => ({
+          ...previous,
+          edges,
+          nodes: previous.nodes.map((node) => node.id === destinationNodeId
+            ? { ...node, execution: { ...node.execution, inputData: { ...node.execution.inputData, [key]: output }, logs: [...node.execution.logs, makeExecutionLog("Received data from " + source.title, "info")].slice(-240) } }
+            : node)
+        }));
+        return { passed: true, sourceNodeId, destinationNodeId, key, output };
+      }
+      case "terminal_run":
+        return performNodeAction(String(args.nodeId || ""), "terminal_run", { command: args.command, cwd: args.cwd, timeoutMs: args.timeoutMs });
+      case "terminal_read":
+        return performNodeAction(String(args.nodeId || ""), "terminal_read", {});
+      case "terminal_input":
+        return performNodeAction(String(args.nodeId || ""), "terminal_input", { input: args.input });
+      case "workspace_inspect_node": {
+        const node = workspaceRef.current.nodes.find((item) => item.id === String(args.nodeId || ""));
+        if (!node) return { error: "Node not found." };
+        return {
+          id: node.id, title: node.title, kind: node.kind,
+          status: node.execution.status, provider: node.execution.provider,
+          inputData: node.execution.inputData, outputData: node.execution.outputData,
+          error: node.execution.error, recentLogs: node.execution.logs.slice(-12)
+        };
+      }
+      case "browser_navigate":
+        return performNodeAction(String(args.nodeId || ""), "browser_navigate", { url: args.url });
+      case "browser_inspect":
+        return performNodeAction(String(args.nodeId || ""), "browser_inspect", {});
+      case "browser_scroll":
+        return performNodeAction(String(args.nodeId || ""), "browser_scroll", { amount: args.amount });
+      case "browser_screenshot": {
+        const result = await performNodeAction(String(args.nodeId || ""), "browser_screenshot", {});
+        const { screenshotBase64, ...summary } = result;
+        return { ...summary, screenshotCaptured: Boolean(screenshotBase64) };
+      }
+      case "browser_click":
+        return performNodeAction(String(args.nodeId || ""), "browser_click", { selector: args.selector });
+      case "browser_fill":
+        return performNodeAction(String(args.nodeId || ""), "browser_fill", { selector: args.selector, value: args.value });
+      case "app_execute":
+        return performNodeAction(String(args.nodeId || ""), "app_execute", { operation: args.operation, owner: args.owner, repo: args.repo });
+      default:
+        return executeCanvasTool(api, call);
+    }
+  }
+
   const addActivityMessage = (text: string) => {
     if (!activeSession) return;
     updateSession(activeSession.id, (session) => ({
@@ -765,7 +1068,7 @@ function App() {
     let completed = false;
     let spokenReply = "";
     try {
-      for (let round = 0; round < 5; round += 1) {
+      for (let round = 0; round < 10; round += 1) {
         let responseText = "";
         let calls: ToolCall[] = [];
         await streamCompletion(history, selectedModel || "openai/gpt-4o-mini", controller.signal, (message) => {
@@ -816,19 +1119,50 @@ function App() {
           }))
         });
 
-        for (const call of calls) {
-          setNotice("Working on the whiteboard: " + call.name.replaceAll("_", " ") + "…");
-          let result: unknown;
+        const parallelSafeNames = new Set([
+          "workspace_create_node", "workspace_inspect_node",
+          "terminal_run", "terminal_read", "terminal_input",
+          "browser_navigate", "browser_inspect", "browser_scroll", "browser_screenshot", "browser_click", "browser_fill",
+          "app_execute"
+        ]);
+        const targetIds = calls.map((call) => {
+          try { return String(parseToolArguments(call.arguments).nodeId || ""); } catch { return ""; }
+        }).filter(Boolean);
+        const dependencyConflict = targetIds.some((sourceId) =>
+          targetIds.some((destinationId) =>
+            sourceId !== destinationId && hasDependencyPath(workspaceRef.current.edges, sourceId, destinationId)
+          )
+        );
+        const canRunInParallel = calls.length > 1 &&
+          calls.every((call) => parallelSafeNames.has(call.name)) &&
+          targetIds.length === new Set(targetIds).size &&
+          !dependencyConflict;
+        const orderedCalls = [...calls];
+        if (!canRunInParallel) {
           try {
-            result = executeCanvasTool(api, call);
-          } catch (error) {
-            result = { error: error instanceof Error ? error.message : "Canvas operation failed." };
-          }
-          history.push({
-            role: "tool",
-            tool_call_id: call.id,
-            content: JSON.stringify(result)
-          });
+            const graphOrder = topologicalNodeIds(workspaceRef.current.nodes.map((node) => node.id), workspaceRef.current.edges);
+            const rank = new Map(graphOrder.map((nodeId, index) => [nodeId, index]));
+            orderedCalls.sort((left, right) => {
+              const leftId = (() => { try { return String(parseToolArguments(left.arguments).nodeId || ""); } catch { return ""; } })();
+              const rightId = (() => { try { return String(parseToolArguments(right.arguments).nodeId || ""); } catch { return ""; } })();
+              return (rank.get(leftId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(rightId) ?? Number.MAX_SAFE_INTEGER);
+            });
+          } catch { /* Invalid cycles are rejected at connection time; keep tool order if legacy data is malformed. */ }
+        }
+        const executeOne = async (call: ToolCall) => {
+          setNotice("Working on: " + call.name.replaceAll("_", " ") + "…");
+          try { return { call, result: await executeWorkspaceTool(api, call) }; }
+          catch (error) { return { call, result: { error: error instanceof Error ? error.message : "Workspace operation failed." } }; }
+        };
+        const results = canRunInParallel
+          ? await Promise.all(calls.map(executeOne))
+          : await (async () => {
+              const output = [];
+              for (const call of orderedCalls) output.push(await executeOne(call));
+              return output;
+            })();
+        for (const item of results) {
+          history.push({ role: "tool", tool_call_id: item.call.id, content: JSON.stringify(item.result) });
         }
 
         updateSession(currentId, (session) => ({
@@ -960,31 +1294,74 @@ function App() {
   }
 
   function createNode(kind: NodeKind = "chat") {
-    const index = sessions.length;
+    if (kind === "terminal" || kind === "browser" || kind === "app") {
+      void createExecutionNode(kind, kind === "app" ? "github" : undefined);
+      return;
+    }
+    const index = workspaceRef.current.nodes.length;
     const title = kind === "project" ? "New project" : kind === "learning" ? "New learning" : "New chat";
     const node = makeSession(title, kind, 180 + (index % 3) * 350, 150 + Math.floor(index / 3) * 245);
-    setWorkspace((previous) => ({ ...previous, nodes: [...previous.nodes, node], activeNodeId: node.id }));
-    setNodeCreateOpen(false); setPanel(workspaceMode === "chat" ? "assistant" : null);
-    setNotice(`${kind === "learning" ? "Learning" : kind === "project" ? "Project" : "Chat"} node created.`);
+    commitWorkspace((previous) => ({ ...previous, nodes: [...previous.nodes, node], activeNodeId: node.id }));
+    setInspectorNodeId(null);
+    setNodeCreateOpen(false);
+    setPanel(workspaceMode === "chat" ? "assistant" : null);
+    setNotice((kind === "learning" ? "Learning" : kind === "project" ? "Project" : "Chat") + " node created.");
   }
+
   function selectNode(id: string) {
-    if (connectingFromId) { if (connectingFromId !== id) connectNodes(connectingFromId, id); else setConnectingFromId(null); return; }
-    setActiveId(id); setPanel(workspaceMode === "chat" ? "assistant" : null);
+    if (connectingFromId) {
+      if (connectingFromId !== id) connectNodes(connectingFromId, id, "dependency");
+      else setConnectingFromId(null);
+      return;
+    }
+    const selected = workspaceRef.current.nodes.find((node) => node.id === id);
+    setActiveId(id);
+    if (selected && ["terminal", "browser", "app"].includes(selected.kind)) {
+      setInspectorNodeId(id);
+      setPanel(null);
+    } else {
+      setInspectorNodeId(null);
+      setPanel(workspaceMode === "chat" ? "assistant" : null);
+    }
   }
-  function connectNodes(fromId: string, toId: string) {
-    if (fromId === toId) return;
-    setWorkspace((previous) => {
-      const from = previous.nodes.find((node) => node.id === fromId), to = previous.nodes.find((node) => node.id === toId);
-      if (!from || !to) return previous;
-      const groupId = from.groupId || to.groupId || crypto.randomUUID(), mergeGroups = new Set([from.groupId, to.groupId].filter(Boolean));
-      return { ...previous, nodes: previous.nodes.map((node) => {
-        const inGroup = node.id === fromId || node.id === toId || Boolean(node.groupId && mergeGroups.has(node.groupId));
-        if (!inGroup) return node;
-        return { ...node, groupId, connections: node.id === fromId ? Array.from(new Set([...node.connections, toId]))
-          : node.id === toId ? Array.from(new Set([...node.connections, fromId])) : node.connections };
-      }) };
-    });
-    setConnectingFromId(null); setActiveId(toId); setNotice("Nodes connected and grouped.");
+
+  function connectNodes(fromId: string, toId: string, type: EdgeType = "dependency"): { sourceNodeId: string; destinationNodeId: string; type: EdgeType } | null {
+    if (fromId === toId) return null;
+    const current = workspaceRef.current;
+    const from = current.nodes.find((node) => node.id === fromId);
+    const to = current.nodes.find((node) => node.id === toId);
+    if (!from || !to) return null;
+    try {
+      const edges = addDirectedEdge(current.edges, fromId, toId, type);
+      if (type === "dependency") topologicalNodeIds(current.nodes.map((node) => node.id), edges);
+      const groupId = from.groupId || to.groupId || crypto.randomUUID();
+      const mergeGroups = new Set([from.groupId, to.groupId].filter(Boolean));
+      commitWorkspace((previous) => ({
+        ...previous,
+        edges,
+        nodes: previous.nodes.map((node) => {
+          const inGroup = node.id === fromId || node.id === toId || Boolean(node.groupId && mergeGroups.has(node.groupId));
+          if (!inGroup) return node;
+          return {
+            ...node, groupId,
+            connections: node.id === fromId ? Array.from(new Set([...node.connections, toId]))
+              : node.id === toId ? Array.from(new Set([...node.connections, fromId])) : node.connections
+          };
+        })
+      }));
+      setConnectingFromId(null);
+      setActiveId(toId);
+      setNotice("Directed node connection created.");
+      return { sourceNodeId: fromId, destinationNodeId: toId, type };
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "That connection is invalid.");
+      return null;
+    }
+  }
+
+  function removeEdge(edgeId: string) {
+    commitWorkspace((previous) => ({ ...previous, edges: removeDirectedEdge(previous.edges, edgeId) }));
+    setNotice("Connection removed.");
   }
   function toggleNodeHidden(id: string) {
     setWorkspace((previous) => {
@@ -995,13 +1372,23 @@ function App() {
     });
   }
   function deleteNode(id: string) {
-    setWorkspace((previous) => {
-      const remaining = previous.nodes.filter((node) => node.id !== id), nodes = remaining.length ? remaining : [makeSession("Start here", "chat", 180, 160)];
-      const ids = new Set(nodes.map((node) => node.id));
-      return { ...previous, nodes: nodes.map((node) => ({ ...node, connections: node.connections.filter((connected) => ids.has(connected)) })),
-        activeNodeId: previous.activeNodeId === id ? nodes[0].id : previous.activeNodeId };
+    const node = workspaceRef.current.nodes.find((item) => item.id === id);
+    const runtimeSession = (node?.execution.metadata.runtimeSession || {}) as Record<string, unknown>;
+    if (executionToken && node?.kind === "terminal" && runtimeSession.sandboxId) void performNodeAction(id, "terminal_close").catch(() => undefined);
+    if (executionToken && node?.kind === "browser" && runtimeSession.browserSessionId) void performNodeAction(id, "browser_close").catch(() => undefined);
+    commitWorkspace((previous) => {
+      const remaining = previous.nodes.filter((item) => item.id !== id);
+      const nodes = remaining.length ? remaining : [makeSession("Start here", "chat", 180, 160)];
+      const ids = new Set(nodes.map((item) => item.id));
+      return {
+        ...previous,
+        nodes: nodes.map((item) => ({ ...item, connections: item.connections.filter((connected) => ids.has(connected)) })),
+        edges: removeNodeEdges(previous.edges, id),
+        activeNodeId: previous.activeNodeId === id ? nodes[0].id : previous.activeNodeId
+      };
     });
     if (connectingFromId === id) setConnectingFromId(null);
+    if (inspectorNodeId === id) setInspectorNodeId(null);
     setNotice("Node deleted. Existing board content remains on the shared canvas.");
   }
   const activateCanvasTool = useCallback((type: string) => {
@@ -1009,7 +1396,8 @@ function App() {
     if (!api?.setActiveTool) { pendingToolRef.current = type; setNotice("Connecting to the canvas tools…"); return; }
     try {
       api.setActiveTool({ type, locked: !["selection", "hand", "eraser"].includes(type) });
-      setActiveTool(String(api.getAppState()?.activeTool?.type || type)); setNotice("");
+      setActiveTool(type);
+      setNotice("");
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not activate that canvas tool."); }
   }, []);
 
@@ -1046,6 +1434,33 @@ function App() {
           ? voiceStatus
           : "Tap Talk and tell me what you want to create."
   );
+
+  function beginNodeDrag(event: React.PointerEvent<HTMLDivElement>, node: Session) {
+    if ((event.target as HTMLElement).closest("button")) return;
+    dragNodeRef.current = {
+      id: node.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      nodeX: node.x, nodeY: node.y
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  function moveNodeDrag(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragNodeRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = (event.clientX - drag.startX) / (viewTransform.zoom || 1);
+    const dy = (event.clientY - drag.startY) / (viewTransform.zoom || 1);
+    commitWorkspace((previous) => ({
+      ...previous,
+      nodes: previous.nodes.map((node) => node.id === drag.id
+        ? { ...node, x: Math.round(drag.nodeX + dx), y: Math.round(drag.nodeY + dy), updatedAt: Date.now() }
+        : node)
+    }));
+  }
+
+  function endNodeDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (dragNodeRef.current?.pointerId === event.pointerId) dragNodeRef.current = null;
+  }
 
   function moveSirVibes(next: { x: number; y: number }) {
     const stage = stageRef.current;
@@ -1108,6 +1523,15 @@ function App() {
               <button role="menuitem" onClick={() => createNode("chat")}><Icon name="message"/><span><strong>Chat</strong><small>A conversation with its own context</small></span></button>
               <button role="menuitem" onClick={() => createNode("project")}><Icon name="board"/><span><strong>Project</strong><small>Work, plan and build something</small></span></button>
               <button role="menuitem" onClick={() => createNode("learning")}><Icon name="spark"/><span><strong>Learning</strong><small>Explore a topic and build knowledge</small></span></button>
+              <div className="node-menu-divider"/>
+              <button role="menuitem" onClick={() => createNode("terminal")}><Icon name="terminal"/><span><strong>Terminal</strong><small>{executionCapabilities?.providers?.terminal?.configured ? "E2B sandbox available" : "Requires E2B_API_KEY"}</small></span></button>
+              <button role="menuitem" onClick={() => createNode("browser")}><Icon name="globe"/><span><strong>Browser</strong><small>{executionCapabilities?.providers?.browser?.configured ? "Browserbase available" : "Requires Browserbase credentials"}</small></span></button>
+              <button role="menuitem" onClick={() => createNode("app")}><Icon name="app"/><span><strong>App · GitHub</strong><small>{executionCapabilities?.providers?.apps?.github?.configured ? "Read-only connector available" : "Requires GITHUB_TOKEN"}</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "gmail")}><Icon name="app"/><span><strong>App · Gmail</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "whatsapp")}><Icon name="app"/><span><strong>App · WhatsApp</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "youtube")}><Icon name="app"/><span><strong>App · YouTube</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "drive")}><Icon name="app"/><span><strong>App · Google Drive</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "canva")}><Icon name="app"/><span><strong>App · Canva</strong><small>Connector unavailable until configured</small></span></button>
             </div>}
           </div>
           <div className="workspace-menu-wrap" ref={workspaceMenuRef}>
@@ -1200,6 +1624,20 @@ function App() {
                         {loadingModels ? "Refreshing catalogue…" : "Refresh model catalogue"}
                       </button>
                     </div>
+                    <div className="settings-card execution-settings-card">
+                      <div className="setting-section-title">NODE EXECUTION ACCESS</div>
+                      <div className="setting-row"><span>Server execution gate</span><strong>{executionCapabilities?.executionGateConfigured ? "Configured" : "Not configured"}</strong></div>
+                      <label className="setting-label" htmlFor="execution-token">Execution access token</label>
+                      <input id="execution-token" className="model-search" type="password" value={executionTokenInput}
+                        onChange={(event) => setExecutionTokenInput(event.target.value)}
+                        placeholder="Paste ESIRVIBE_EXECUTION_TOKEN"/>
+                      <button className="refresh-models" onClick={saveExecutionToken}>Save for this tab</button>
+                      <div className="model-footnote">Stored in session storage only. The same value must be set as ESIRVIBE_EXECUTION_TOKEN on the server.</div>
+                      <div className="setting-row"><span>Terminal · E2B</span><strong>{executionCapabilities?.providers?.terminal?.configured ? "Configured" : "Missing key"}</strong></div>
+                      <div className="setting-row"><span>Browser · Browserbase</span><strong>{executionCapabilities?.providers?.browser?.configured ? "Configured" : "Missing keys"}</strong></div>
+                      <div className="setting-row"><span>GitHub connector</span><strong>{executionCapabilities?.providers?.apps?.github?.configured ? "Connected" : "Not configured"}</strong></div>
+                      <p className="privacy-description">Provider keys remain on the server. Unsupported apps are displayed as unavailable and are never simulated.</p>
+                    </div>
                     <div className="settings-card">
                       <div className="setting-section-title">WORKSPACE</div>
                       <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
@@ -1213,11 +1651,14 @@ function App() {
                   </div>
                 ) : (
                   <div className="sessions-content profile-sessions">
-                    <div className="node-manager-intro">Every chat, project and learning thread lives as a node on this one canvas.</div>
+                    <div className="node-manager-intro">Conversation threads and real Terminal, Browser and App sessions share this canvas.</div>
                     <div className="node-manager-actions">
                       <button className="new-session-button" onClick={() => createNode("chat")}><Icon name="plus"/> Chat</button>
                       <button className="new-session-button" onClick={() => createNode("project")}><Icon name="plus"/> Project</button>
                       <button className="new-session-button" onClick={() => createNode("learning")}><Icon name="plus"/> Learning</button>
+                      <button className="new-session-button" onClick={() => createNode("terminal")}><Icon name="plus"/> Terminal</button>
+                      <button className="new-session-button" onClick={() => createNode("browser")}><Icon name="plus"/> Browser</button>
+                      <button className="new-session-button" onClick={() => createNode("app")}><Icon name="plus"/> App</button>
                     </div>
                     <div className="section-caption">ALL NODES · {sessions.length}</div>
                     <div className="session-list">
@@ -1279,32 +1720,54 @@ function App() {
           </div>
 
           <div className="semantic-node-overlay" aria-label="Semantic workspace nodes">
-            <svg className="semantic-node-edges" aria-hidden="true">
-              {visibleNodes.flatMap((node) => node.connections.filter((id) => node.id.localeCompare(id) < 0).map((id) => {
-                const target = visibleNodes.find((item) => item.id === id);
-                if (!target) return null;
-                const p1 = nodeScreenPoint(node), p2 = nodeScreenPoint(target);
-                return <line key={node.id + ":" + id} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y}/>;
-              }))}
+            <svg className="semantic-node-edges" aria-label="Directed node connections">
+              <defs>
+                <marker id="node-edge-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+                  <path d="M0 0 L6 3 L0 6 Z" fill="#8176c4"/>
+                </marker>
+              </defs>
+              {workspace.edges
+                .filter((edge) => visibleNodes.some((node) => node.id === edge.sourceNodeId) && visibleNodes.some((node) => node.id === edge.destinationNodeId))
+                .map((edge) => {
+                  const source = visibleNodes.find((node) => node.id === edge.sourceNodeId);
+                  const target = visibleNodes.find((node) => node.id === edge.destinationNodeId);
+                  if (!source || !target) return null;
+                  const p1 = nodeScreenPoint(source), p2 = nodeScreenPoint(target);
+                  return <line key={edge.id} className={"node-edge edge-" + edge.type}
+                    x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y}
+                    markerEnd="url(#node-edge-arrow)"
+                    onClick={(event) => { event.stopPropagation(); removeEdge(edge.id); }}/>;
+                })}
             </svg>
             {visibleNodes.map((node) => <article key={node.id}
-              className={"semantic-node" + (node.id === activeId ? " selected" : "") + (connectingFromId === node.id ? " connecting" : "")}
-              style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, transform: `scale(${zoom})` }}
+              className={"semantic-node" + (node.id === activeId ? " selected" : "") + (connectingFromId === node.id ? " connecting" : "") + (["terminal","browser","app"].includes(node.kind) ? " execution-node" : "")}
+              style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, width: node.width || 232, transform: `scale(${zoom})` }}
               onClick={() => selectNode(node.id)} role="button" tabIndex={0}
               aria-label={`Open ${node.kind} node ${node.title}`}
               onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(node.id); } }}>
-              <div className="semantic-node-head">
-                <span className={"semantic-node-kind kind-" + node.kind}>{node.kind === "project" ? "PROJECT" : node.kind === "learning" ? "LEARNING" : "CHAT"}</span>
+              <div className="semantic-node-head node-drag-handle"
+                onPointerDown={(event) => beginNodeDrag(event, node)}
+                onPointerMove={moveNodeDrag}
+                onPointerUp={endNodeDrag}
+                onPointerCancel={endNodeDrag}>
+                <span className={"semantic-node-kind kind-" + node.kind}>{node.kind.toUpperCase()}</span>
+                {["terminal","browser","app"].includes(node.kind) && <span className={"node-status-pill state-" + node.execution.status}>{node.execution.status}</span>}
                 {node.groupId && <span className="semantic-node-group">GROUP</span>}
                 <span className="semantic-node-spacer"/>
                 <button title="Hide node" aria-label="Hide node" onClick={(event) => { event.stopPropagation(); toggleNodeHidden(node.id); }}><Icon name="eyeOff"/></button>
                 <button title="Delete node" aria-label="Delete node" onClick={(event) => { event.stopPropagation(); deleteNode(node.id); }}><Icon name="trash"/></button>
               </div>
               <strong className="semantic-node-title">{node.title}</strong>
-              <span className="semantic-node-meta">{node.messages.length} messages · updated {new Date(node.updatedAt).toLocaleDateString()}</span>
+              <span className="semantic-node-meta">
+                {["terminal","browser","app"].includes(node.kind) ? (node.execution.provider || "provider not configured") : node.messages.length + " messages"}
+              </span>
+              {node.execution.error && <span className="semantic-node-error" title={node.execution.error}>{node.execution.error}</span>}
               <div className="semantic-node-foot"><span>{node.id === activeId ? "ACTIVE" : "OPEN NODE"}</span>
-                <button onClick={(event) => { event.stopPropagation(); if (connectingFromId === node.id) setConnectingFromId(null); else { setConnectingFromId(node.id); setNotice("Choose another node to connect and group it."); } }}>{connectingFromId === node.id ? "Cancel" : "Connect"}</button>
+                <button onClick={(event) => { event.stopPropagation(); if (connectingFromId === node.id) setConnectingFromId(null); else { setConnectingFromId(node.id); setNotice("Choose a destination node to create a directed connection."); } }}>{connectingFromId === node.id ? "Cancel" : "Connect"}</button>
+                {["terminal","browser","app"].includes(node.kind) && <button onClick={(event) => { event.stopPropagation(); selectNode(node.id); }}>Inspect</button>}
               </div>
+              <button className="node-port node-port-in" title="Connect incoming dependency" onClick={(event) => { event.stopPropagation(); if (connectingFromId) connectNodes(connectingFromId, node.id, "dependency"); else setNotice("Select Connect on a source node first."); }}>IN</button>
+              <button className="node-port node-port-out" title="Create outgoing dependency" onClick={(event) => { event.stopPropagation(); setConnectingFromId(node.id); setNotice("Choose the destination node or its IN handle."); }}>OUT</button>
             </article>)}
           </div>
 
@@ -1359,6 +1822,14 @@ function App() {
 
           {notice && <div className="toast-notice" role="status">{notice}</div>}
         </div>
+
+        {inspectorNode && ["terminal","browser","app"].includes(inspectorNode.kind) && (
+          <ExecutionNodeInspector
+            node={inspectorNode}
+            onClose={() => setInspectorNodeId(null)}
+            onAction={(action, args) => performNodeAction(inspectorNode.id, action, args || {})}
+          />
+        )}
 
         {panel === "assistant" && workspaceMode === "chat" && (
           <aside className="side-panel">

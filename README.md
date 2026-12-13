@@ -5,6 +5,7 @@ eSirVibe is an AI-native infinite workspace built around one shared Excalidraw b
 ## Current workspace
 
 - One continuous infinite canvas shared by every node.
+- Execution nodes: Terminal (E2B isolated Linux), Browser (Browserbase remote Chromium) and App (an explicit integration registry).
 - Semantic nodes represent chats, projects and learning threads; each keeps its own conversation and model context.
 - Nodes can be hidden, restored, deleted, connected and grouped without creating separate boards or chat sessions.
 - Connected nodes show graph edges on the canvas; selecting a node switches the active assistant context.
@@ -22,7 +23,7 @@ eSirVibe is an AI-native infinite workspace built around one shared Excalidraw b
 
 ## Run locally
 
-Requirements: Node.js 20.11 or newer.
+Requirements: Node.js 22.19 or newer.
 
 ```bash
 cp .env.example .env
@@ -35,7 +36,7 @@ Open http://localhost:5173. For production-style local serving, run `npm run bui
 
 ## Semantic node model
 
-The board is a single shared scene. A node owns its conversation history and metadata (kind, title, position, visibility, group and connections), not a separate drawing surface. Hide removes a node card from view; delete removes the semantic thread and its links while leaving drawn board content intact. Existing local workspaces are migrated by combining their canvas elements onto one board and retaining their chat histories as nodes.
+The board is a single shared scene. Chat, project and learning nodes retain conversation history; Terminal, Browser and App nodes additionally carry execution state, provider/session references, input/output data, permissions, activity logs and error details. Directed workspace edges model dependencies, data flow and references. The graph is saved with the existing local workspace key; remote provider sessions are referenced by ID and may expire independently of local metadata. Hide removes a node card from view; delete removes the node and graph edges while leaving drawn board content intact.
 
 Future iterations can add typed relationships, nested/group summaries, references between nodes in model context, and agent-authored node creation.
 
@@ -48,3 +49,12 @@ The server publishes OpenAI-compatible tools to OpenRouter. The browser executes
 Set `OPENROUTER_API_KEY` as a server-side Vercel environment variable. Add authentication, per-user rate limits, quotas and durable storage before opening the service to untrusted users.
 
 Voice mode is selected by default. Sir Vibes is a flame-head SVG character, not a static image: three separate flame tongues flow independently while its eyes blink and look around and its mouth changes with listening, thinking and speaking states. The character has no body or limbs. It follows the active semantic node, looks toward the user's pointer and can be dragged around the canvas. Tap its Talk control to start or stop a voice conversation; the microphone is opt-in. Speech recognition uses browser speech recognition; speech output loads Kokoro on demand with browser speech-synthesis fallback.
+
+
+## Execution nodes
+
+The node system has serialisable records, execution state, provider session references and directed graph edges. A provider-neutral runtime client talks to the current Node server; a future Tauri 2 adapter can replace the HTTP transport without changing node records, graph operations or the provider contracts. Tauri itself is intentionally not installed in this web build.
+
+Terminal nodes create real E2B PTYs and support input, resize, output polling, bounded shell commands, pause and close. Browser nodes create observable Browserbase Chromium sessions; users can inspect the hosted live debugger while the agent navigates, clicks, fills, scrolls, inspects and screenshots. App nodes are connector-backed: GitHub currently offers read-only repository, issue and workflow inspection when GITHUB_TOKEN is set. Unsupported app connectors are never reported as connected.
+
+Execution references and the graph are stored in this browser's workspace data. Remote session state belongs to the provider and can expire; after expiry the node must be reconnected or recreated. Vercel Functions do not host long-running terminal or browser processes themselves; provider environments do. The execution access token is a shared deployment gate for this single-user prototype, not multi-tenant authentication.
