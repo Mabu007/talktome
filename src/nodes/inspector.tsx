@@ -76,7 +76,7 @@ export function ExecutionNodeInspector({ node, onClose, onAction }: Props) {
     <aside className="side-panel execution-inspector">
       <div className="side-panel-header">
         <div>
-          <div className="panel-kicker">EXECUTION NODE · {node.kind.toUpperCase()}</div>
+          <div className="panel-kicker">RESOURCE SESSION · {node.kind.toUpperCase()}</div>
           <h2>{node.title}</h2>
           <span className={"execution-state state-" + execution.status}>{execution.status || "idle"}</span>
         </div>
