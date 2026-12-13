@@ -251,6 +251,12 @@ export interface BriefDraftInput {
   sourceConversationId?: string | null;
 }
 
+export async function listBriefVersions(workspaceId: string, briefId: string): Promise<BriefVersionRecord[]> {
+  return (unwrap(await database().from("brief_versions").select("*")
+    .eq("workspace_id", workspaceId).eq("brief_id", briefId)
+    .order("version_number", { ascending: false })) || []) as BriefVersionRecord[];
+}
+
 export async function createBrief(workspaceId: string, input: BriefDraftInput): Promise<{ briefId: string; briefVersionId: string; version: number }> {
   const result = unwrap(await database().rpc("create_brief_with_version", {
     p_workspace_id: workspaceId,
