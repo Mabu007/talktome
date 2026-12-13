@@ -1,6 +1,6 @@
-# TalkToMe Workspace
+# eSirVibe Workspace
 
-TalkToMe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
+eSirVibe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
 
 ## Current workspace
 
@@ -13,8 +13,11 @@ TalkToMe is an AI-native infinite workspace built around one shared Excalidraw b
 - Drawing tools live in the application header and use Excalidraw's imperative API.
 - Workspace backgrounds: grid, dots or blank white.
 - Chat and Voice interaction modes, with Voice selected by default.
+- Sir Vibes: a programmatic SVG companion with animated eyes, brows, mouth, voice-reactive speaking, pointer gaze, active-node awareness and drag-to-move positioning.
+- Tap the avatar's Talk control to use the existing microphone, assistant and speech-output pipeline from either Chat or Voice mode.
 - Profile popover contains OpenRouter settings and node management.
 - OpenRouter key remains server-side; the browser stores node and board state locally.
+- Existing TalkToMe browser storage keys are intentionally retained so previously saved workspaces survive the rebrand.
 - React + TypeScript + Vite + Node.
 
 ## Run locally
@@ -44,4 +47,4 @@ The server publishes OpenAI-compatible tools to OpenRouter. The browser executes
 
 Set `OPENROUTER_API_KEY` as a server-side Vercel environment variable. Add authentication, per-user rate limits, quotas and durable storage before opening the service to untrusted users.
 
-Voice mode is selected by default. The microphone starts only after the user presses its control. Speech recognition uses browser speech recognition; speech output loads Kokoro on demand with browser speech-synthesis fallback.
+Voice mode is selected by default. Sir Vibes is an SVG character, not a static image: its face parts are separate vector elements driven by listening, thinking and speaking states. It follows the active semantic node, looks toward the user's pointer and can be dragged around the canvas. Tap its Talk control to start or stop a voice conversation; the microphone is opt-in. Speech recognition uses browser speech recognition; speech output loads Kokoro on demand with browser speech-synthesis fallback.

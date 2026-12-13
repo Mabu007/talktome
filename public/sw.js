@@ -1,4 +1,4 @@
-const CACHE_NAME = "talktome-shell-v1";
+const CACHE_NAME = "esirvibe-shell-v2";
 const SHELL = ["/", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

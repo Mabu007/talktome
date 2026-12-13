@@ -2,9 +2,9 @@
 
 ## V1 shape
 
-TalkToMe is a browser-first application backed by a small Node.js HTTP server.
+eSirVibe is a browser-first application backed by a small Node.js HTTP server.
 
-- The browser owns microphone capture, lightweight energy-based VAD, optional camera presence, the SVG character, audio playback and Kokoro inference.
+- The browser owns microphone capture, lightweight energy-based VAD, Sir Vibes (a state-driven SVG companion), audio playback and Kokoro inference.
 - Node owns provider credentials, streamed LLM requests, an allowlisted tool registry and the optional hosted transcription proxy.
 - Same-origin HTTP is used between the UI and backend. LLM responses are Server-Sent Events.
 - Streamed response text is buffered into phrases and pushed into MediaPipe TextToSpeech.openStream. PCM chunks are scheduled on a single Web Audio timeline.
@@ -40,7 +40,9 @@ LiveKit Agents for Node.js and the browser SDK are viable current options for ro
 
 The backend accepts an OpenAI-compatible Chat Completions endpoint through environment variables. The browser never receives provider credentials. Content is streamed to the client as SSE.
 
-The only included tool is the read-only get_local_time demonstration. Tool calls are executed through a server-side allowlist, with a bounded three-round tool loop. No shell, arbitrary terminal, filesystem, browser automation or unrestricted computer access is exposed.
+Sir Vibes is rendered entirely as SVG. The eyes, pupils, eyebrows, cheeks, mouth, antenna, arms and body are independent vector elements. React state drives expressions, pointer gaze, listening/thinking/speaking poses and mouth movement; Kokoro playback levels synchronise the mouth where local audio is used. The character follows the selected semantic node, watches the pointer and can be repositioned by dragging its handle. Its Talk control reuses the workspace's existing microphone, model and speech output pipeline in either Chat or Voice mode.
+
+The backend publishes a fixed allowlist of OpenAI-compatible tools to the selected model. The browser receives completed streamed tool calls and executes only named, supported operations against the active Excalidraw API. Board operations include text, shapes, arrows and flowcharts; selection editing and deletion; clearing; zoom-to-fit; board inspection; and local time. The agent cannot run shell commands, arbitrary JavaScript, filesystem operations or unrestricted browser automation.
 
 ## Camera and privacy
 
@@ -56,6 +58,6 @@ The only included tool is the read-only get_local_time demonstration. Tool calls
 - Browser SpeechRecognition behaviour and network use vary by browser.
 - Hosted STT is a configured optional fallback, not a bundled free model.
 - Kokoro's first download is large and model load is not instant.
-- The animated mouth follows audio amplitude, not phoneme alignment. Word timestamps are not wired in V1.
+- Sir Vibes' mouth responds to audio amplitude where Kokoro audio is routed through the local playback analyser; it is not phoneme-aligned. Browser speech synthesis uses a timed speaking animation instead.
 - The VAD may false-trigger in noisy rooms or fail to detect quiet interruptions.
 - Performance measured on this integration environment is not a substitute for testing the Celeron N4020 / 4 GB target PC.

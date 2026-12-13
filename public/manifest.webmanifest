@@ -1,9 +1,9 @@
 {
-  "name": "TalkToMe Voice Companion",
-  "short_name": "TalkToMe",
+  "name": "eSirVibe Vibe Computing Workspace",
+  "short_name": "eSirVibe",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#10131b",
-  "theme_color": "#10131b",
-  "description": "A lightweight, browser-first AI voice companion."
+  "background_color": "#f7f7f5",
+  "theme_color": "#f7f7f5",
+  "description": "An AI-powered workspace for thinking, building and creating through voice, chat and an infinite canvas."
 }
