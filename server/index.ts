@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { getToolDefinitions } from "./tools.js";
+import { getNodeCapabilities, handleNodeApi } from "./node-runtime.js";
 
 const port = Number(process.env.PORT || 8787);
 const distDirectory = resolve(process.cwd(), "dist");
@@ -406,6 +407,16 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
 
   if (request.method === "GET" && url.pathname === "/api/models") {
     void handleModels(response);
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/nodes/capabilities") {
+    sendJson(response, 200, getNodeCapabilities());
+    return;
+  }
+
+  if (url.pathname.startsWith("/api/nodes/")) {
+    void handleNodeApi(request, response, url.pathname);
     return;
   }
 

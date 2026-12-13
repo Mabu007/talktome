@@ -143,6 +143,80 @@ const tools: AgentToolDefinition[] = [
     name: "get_local_time",
     description: "Get the current local date and time in the application's configured timezone.",
     parameters: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "workspace_create_node",
+    description: "Create a real Terminal, Browser or App execution node. For App nodes choose github, gmail, whatsapp, youtube, drive or canva; unavailable connectors are explicitly reported as unavailable.",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["terminal", "browser", "app"] },
+        name: { type: "string" }, appId: { type: "string", enum: ["github", "gmail", "whatsapp", "youtube", "drive", "canva"] },
+        x: number, y: number
+      },
+      required: ["kind"], additionalProperties: false
+    }
+  },
+  {
+    name: "workspace_connect_nodes",
+    description: "Create a directed dependency or data-flow edge between two existing workspace nodes.",
+    parameters: {
+      type: "object",
+      properties: { sourceNodeId: string, destinationNodeId: string, type: { type: "string", enum: ["dependency", "data", "reference"] } },
+      required: ["sourceNodeId", "destinationNodeId"], additionalProperties: false
+    }
+  },
+  {
+    name: "workspace_pass_output",
+    description: "Pass the output of one execution node into another node's input data as an auditable data-flow handoff.",
+    parameters: {
+      type: "object",
+      properties: { sourceNodeId: string, destinationNodeId: string, key: string },
+      required: ["sourceNodeId", "destinationNodeId"], additionalProperties: false
+    }
+  },
+  {
+    name: "terminal_run",
+    description: "Run a shell command in an existing isolated E2B Terminal node, never on the Vercel host. Destructive and privileged commands require user approval in the terminal inspector.",
+    parameters: {
+      type: "object",
+      properties: { nodeId: string, command: string, cwd: string, timeoutMs: number },
+      required: ["nodeId", "command"], additionalProperties: false
+    }
+  },
+  {
+    name: "terminal_read",
+    description: "Read the latest bytes from an existing interactive terminal node.",
+    parameters: { type: "object", properties: { nodeId: string }, required: ["nodeId"], additionalProperties: false }
+  },
+  {
+    name: "browser_navigate",
+    description: "Navigate an existing Browserbase browser node to a public http/https URL. Private and local network destinations are blocked.",
+    parameters: { type: "object", properties: { nodeId: string, url: string }, required: ["nodeId", "url"], additionalProperties: false }
+  },
+  {
+    name: "browser_inspect",
+    description: "Inspect the current page title, URL, visible text and open tabs in an existing browser node.",
+    parameters: { type: "object", properties: { nodeId: string }, required: ["nodeId"], additionalProperties: false }
+  },
+  {
+    name: "browser_click",
+    description: "Click an element in an existing browser node using a CSS selector.",
+    parameters: { type: "object", properties: { nodeId: string, selector: string }, required: ["nodeId", "selector"], additionalProperties: false }
+  },
+  {
+    name: "browser_fill",
+    description: "Fill a form field in an existing browser node using a CSS selector.",
+    parameters: { type: "object", properties: { nodeId: string, selector: string, value: string }, required: ["nodeId", "selector", "value"], additionalProperties: false }
+  },
+  {
+    name: "app_execute",
+    description: "Use an authorized App node. Only GitHub read-only repository inspection, issue listing and workflow listing are currently implemented.",
+    parameters: {
+      type: "object",
+      properties: { nodeId: string, operation: { type: "string", enum: ["get_repository", "list_issues", "list_workflows"] }, owner: string, repo: string },
+      required: ["nodeId", "operation", "owner", "repo"], additionalProperties: false
+    }
   }
 ];
 
