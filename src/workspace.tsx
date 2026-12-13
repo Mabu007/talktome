@@ -1372,10 +1372,7 @@ function App() {
     });
   }
   function deleteNode(id: string) {
-    const node = workspaceRef.current.nodes.find((item) => item.id === id);
-    const runtimeSession = (node?.execution.metadata.runtimeSession || {}) as Record<string, unknown>;
-    if (executionToken && node?.kind === "terminal" && runtimeSession.sandboxId) void performNodeAction(id, "terminal_close").catch(() => undefined);
-    if (executionToken && node?.kind === "browser" && runtimeSession.browserSessionId) void performNodeAction(id, "browser_close").catch(() => undefined);
+    // Removing a workspace window never terminates its underlying resource session.
     commitWorkspace((previous) => {
       const remaining = previous.nodes.filter((item) => item.id !== id);
       const nodes = remaining.length ? remaining : [makeSession("Start here", "chat", 180, 160)];
@@ -1389,7 +1386,7 @@ function App() {
     });
     if (connectingFromId === id) setConnectingFromId(null);
     if (inspectorNodeId === id) setInspectorNodeId(null);
-    setNotice("Node deleted. Existing board content remains on the shared canvas.");
+    setNotice("Workspace window removed. Any active resource session is left untouched.");
   }
   const activateCanvasTool = useCallback((type: string) => {
     const api = apiRef.current;
@@ -1651,7 +1648,7 @@ function App() {
                   </div>
                 ) : (
                   <div className="sessions-content profile-sessions">
-                    <div className="node-manager-intro">Conversation threads and real Terminal, Browser and App sessions share this canvas.</div>
+                    <div className="node-manager-intro">Conversations and resource windows share one continuous workspace.</div>
                     <div className="node-manager-actions">
                       <button className="new-session-button" onClick={() => createNode("chat")}><Icon name="plus"/> Chat</button>
                       <button className="new-session-button" onClick={() => createNode("project")}><Icon name="plus"/> Project</button>
@@ -1668,7 +1665,7 @@ function App() {
                             <span className="session-icon"><Icon name={node.kind === "learning" ? "spark" : node.kind === "project" ? "board" : "message"}/></span>
                             <span className="session-meta"><strong>{node.title}</strong><small>{node.kind.toUpperCase()} · {node.messages.length} messages · {node.hidden ? "Hidden" : "Visible"}{node.groupId ? " · Grouped" : ""}</small></span>
                           </button>
-                          <button className="session-delete" title={node.hidden ? "Show node" : "Hide node"} onClick={() => toggleNodeHidden(node.id)}><Icon name={node.hidden ? "eye" : "eyeOff"}/></button>
+                          <button className="session-delete" title={node.hidden ? "Restore window" : "Minimise window"} onClick={() => toggleNodeHidden(node.id)}><Icon name={node.hidden ? "eye" : "eyeOff"}/></button>
                           <button className="session-delete" title="Delete node" onClick={() => deleteNode(node.id)}><Icon name="trash"/></button>
                         </div>
                       ))}
@@ -1720,55 +1717,73 @@ function App() {
           </div>
 
           <div className="semantic-node-overlay" aria-label="Semantic workspace nodes">
-            <svg className="semantic-node-edges" aria-label="Directed node connections">
-              <defs>
-                <marker id="node-edge-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
-                  <path d="M0 0 L6 3 L0 6 Z" fill="#8176c4"/>
-                </marker>
-              </defs>
-              {workspace.edges
-                .filter((edge) => visibleNodes.some((node) => node.id === edge.sourceNodeId) && visibleNodes.some((node) => node.id === edge.destinationNodeId))
-                .map((edge) => {
-                  const source = visibleNodes.find((node) => node.id === edge.sourceNodeId);
-                  const target = visibleNodes.find((node) => node.id === edge.destinationNodeId);
-                  if (!source || !target) return null;
-                  const p1 = nodeScreenPoint(source), p2 = nodeScreenPoint(target);
-                  return <line key={edge.id} className={"node-edge edge-" + edge.type}
-                    x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y}
-                    markerEnd="url(#node-edge-arrow)"
-                    onClick={(event) => { event.stopPropagation(); removeEdge(edge.id); }}/>;
-                })}
-            </svg>
-            {visibleNodes.map((node) => <article key={node.id}
-              className={"semantic-node" + (node.id === activeId ? " selected" : "") + (connectingFromId === node.id ? " connecting" : "") + (["terminal","browser","app"].includes(node.kind) ? " execution-node" : "")}
-              style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, width: node.width || 232, transform: `scale(${zoom})` }}
-              onClick={() => selectNode(node.id)} role="button" tabIndex={0}
-              aria-label={`Open ${node.kind} node ${node.title}`}
-              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(node.id); } }}>
-              <div className="semantic-node-head node-drag-handle"
-                onPointerDown={(event) => beginNodeDrag(event, node)}
-                onPointerMove={moveNodeDrag}
-                onPointerUp={endNodeDrag}
-                onPointerCancel={endNodeDrag}>
-                <span className={"semantic-node-kind kind-" + node.kind}>{node.kind.toUpperCase()}</span>
-                {["terminal","browser","app"].includes(node.kind) && <span className={"node-status-pill state-" + node.execution.status}>{node.execution.status}</span>}
-                {node.groupId && <span className="semantic-node-group">GROUP</span>}
-                <span className="semantic-node-spacer"/>
-                <button title="Hide node" aria-label="Hide node" onClick={(event) => { event.stopPropagation(); toggleNodeHidden(node.id); }}><Icon name="eyeOff"/></button>
-                <button title="Delete node" aria-label="Delete node" onClick={(event) => { event.stopPropagation(); deleteNode(node.id); }}><Icon name="trash"/></button>
-              </div>
-              <strong className="semantic-node-title">{node.title}</strong>
-              <span className="semantic-node-meta">
-                {["terminal","browser","app"].includes(node.kind) ? (node.execution.provider || "provider not configured") : node.messages.length + " messages"}
-              </span>
-              {node.execution.error && <span className="semantic-node-error" title={node.execution.error}>{node.execution.error}</span>}
-              <div className="semantic-node-foot"><span>{node.id === activeId ? "ACTIVE" : "OPEN NODE"}</span>
-                <button onClick={(event) => { event.stopPropagation(); if (connectingFromId === node.id) setConnectingFromId(null); else { setConnectingFromId(node.id); setNotice("Choose a destination node to create a directed connection."); } }}>{connectingFromId === node.id ? "Cancel" : "Connect"}</button>
-                {["terminal","browser","app"].includes(node.kind) && <button onClick={(event) => { event.stopPropagation(); selectNode(node.id); }}>Inspect</button>}
-              </div>
-              <button className="node-port node-port-in" title="Connect incoming dependency" onClick={(event) => { event.stopPropagation(); if (connectingFromId) connectNodes(connectingFromId, node.id, "dependency"); else setNotice("Select Connect on a source node first."); }}>IN</button>
-              <button className="node-port node-port-out" title="Create outgoing dependency" onClick={(event) => { event.stopPropagation(); setConnectingFromId(node.id); setNotice("Choose the destination node or its IN handle."); }}>OUT</button>
-            </article>)}
+            {visibleNodes.map((node) => {
+              const resourceNode = ["terminal", "browser", "app"].includes(node.kind);
+              const kindLabel = node.kind === "chat" ? "CONVERSATION"
+                : node.kind === "project" ? "PROJECT"
+                : node.kind === "learning" ? "RESEARCH"
+                : node.kind === "terminal" ? "RESOURCE · TERMINAL"
+                : node.kind === "browser" ? "RESOURCE · BROWSER" : "RESOURCE · APP";
+              const kindIcon = node.kind === "chat" ? "message"
+                : node.kind === "project" ? "board"
+                : node.kind === "learning" ? "spark"
+                : node.kind === "terminal" ? "terminal"
+                : node.kind === "browser" ? "globe" : "app";
+              const kindDescription = node.kind === "chat" ? "Intent and conversation"
+                : node.kind === "project" ? "A focused work area"
+                : node.kind === "learning" ? "Research and discovery"
+                : node.kind === "terminal" ? "Isolated command environment"
+                : node.kind === "browser" ? "Browser resource session" : "Connected application";
+              const latestLog = node.execution.logs[node.execution.logs.length - 1];
+              const latestMessage = [...node.messages].reverse().find((message) => message.content && message.content !== "…");
+              const activity = node.execution.error || (resourceNode
+                ? latestLog?.message || (node.execution.status === "idle" ? "Resource is ready to be used." : "No recent activity.")
+                : latestMessage?.content || (node.kind === "chat" ? "Start with what you want to accomplish." : "This workspace is ready for your next step."));
+              const statusLabel = node.execution.status === "initializing" ? "STARTING"
+                : node.execution.status === "running" ? "RUNNING"
+                : node.execution.status === "waiting" ? "WAITING"
+                : node.execution.status === "completed" ? "COMPLETE"
+                : node.execution.status === "failed" ? "FAILED"
+                : node.execution.status === "cancelled" ? "STOPPED" : "READY";
+              const resourceLabel = node.kind === "terminal" ? "E2B TERMINAL"
+                : node.kind === "browser" ? "BROWSER SESSION"
+                : node.kind === "app" ? String(node.execution.provider || "APP CONNECTOR").toUpperCase() : "";
+              return <article key={node.id}
+                className={"semantic-node node-window kind-" + node.kind + (node.id === activeId ? " selected" : "") + (resourceNode ? " execution-node" : "")}
+                style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, width: node.width || 264, transform: `scale(${zoom})` }}
+                onClick={() => selectNode(node.id)} role="button" tabIndex={0}
+                aria-label={`Open ${kindLabel.toLowerCase()} window ${node.title}`}
+                onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(node.id); } }}>
+                <div className="semantic-node-head node-drag-handle"
+                  onPointerDown={(event) => beginNodeDrag(event, node)}
+                  onPointerMove={moveNodeDrag}
+                  onPointerUp={endNodeDrag}
+                  onPointerCancel={endNodeDrag}>
+                  <span className="node-window-icon"><Icon name={kindIcon}/></span>
+                  <span className="node-window-heading">
+                    <span className="semantic-node-kind">{kindLabel}</span>
+                    <small>{kindDescription}</small>
+                  </span>
+                  {resourceNode && <span className={"node-status-pill state-" + node.execution.status}>{statusLabel}</span>}
+                  <span className="semantic-node-spacer"/>
+                  <button title="Minimise window" aria-label={`Minimise ${node.title}`} onClick={(event) => { event.stopPropagation(); toggleNodeHidden(node.id); }}><Icon name="minimize"/></button>
+                </div>
+                <strong className="semantic-node-title" title={node.title}>{node.title}</strong>
+                <div className="node-window-activity">
+                  <span className={resourceNode ? "node-activity-light resource" : "node-activity-light"} />
+                  <span title={activity}>{activity}</span>
+                </div>
+                <div className="node-window-meta">
+                  <span>{resourceNode ? resourceLabel : `${node.messages.length} message${node.messages.length === 1 ? "" : "s"}`}</span>
+                  <span>{node.id === activeId ? "IN FOCUS" : "WORKSPACE"}</span>
+                </div>
+                <div className="semantic-node-foot">
+                  <span>{resourceNode ? "RESOURCE WINDOW" : "WORKSPACE WINDOW"}</span>
+                  <button onClick={(event) => { event.stopPropagation(); selectNode(node.id); }}>{resourceNode ? "Inspect" : "Open"}</button>
+                </div>
+              </article>;
+            })}
+
           </div>
 
           <SirVibes
@@ -1786,7 +1801,7 @@ function App() {
             <span className="context-dot"/>
             <span>ONE CONTINUOUS WORKSPACE</span>
             <span className="context-divider">/</span>
-            <span>{sessions.length} nodes · {workspace.board.elements.length} objects · {status}</span>
+            <span>{sessions.length} windows · {workspace.board.elements.length} objects · {status}</span>
           </div>
 
           {workspaceMode === "chat" && (
@@ -1795,7 +1810,7 @@ function App() {
               <input
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
-                placeholder="Ask AI to explain, draw, organise or brainstorm…"
+                placeholder="Tell eSirVibe what you want to accomplish…"
                 aria-label="Ask the AI assistant"
                 disabled={busy}
               />
