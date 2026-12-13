@@ -86,7 +86,7 @@ function loadWorkspace(): WorkspaceData {
   try {
     const saved = JSON.parse(localStorage.getItem(WORKSPACE_KEY) || "null");
     if (saved && Array.isArray(saved.nodes) && saved.board) {
-      const nodes = saved.nodes.map((item: Partial<Session>, index: number) => {
+      const nodes: Session[] = saved.nodes.map((item: Partial<Session>, index: number) => {
         const kind: NodeKind = isNodeKind(item.kind) ? item.kind : "chat";
         const base = makeSession(item.title || `Node ${index + 1}`, kind);
         return {

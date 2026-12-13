@@ -95,7 +95,7 @@ class E2BTerminalProvider implements ExecutionProviderAdapter {
     const firstOutput: string[] = [];
     const pty = await sandbox.pty.create({
       cols: 100, rows: 28, cwd: "/home/user", timeoutMs: 20_000,
-      onData: (data: Uint8Array) => firstOutput.push(new TextDecoder().decode(data))
+      onData: (data: Uint8Array) => { firstOutput.push(new TextDecoder().decode(data)); }
     });
     await pty.disconnect().catch(() => undefined);
     return {
@@ -123,7 +123,7 @@ class E2BTerminalProvider implements ExecutionProviderAdapter {
         return { status: "running", resized: true };
       case "terminal_read": {
         const chunks: string[] = [];
-        const attached = await sandbox.pty.connect(pid, { timeoutMs: 8000, onData: (data: Uint8Array) => chunks.push(new TextDecoder().decode(data)) });
+        const attached = await sandbox.pty.connect(pid, { timeoutMs: 8000, onData: (data: Uint8Array) => { chunks.push(new TextDecoder().decode(data)); } });
         await new Promise((resolve) => setTimeout(resolve, intArg(args.waitMs, 900, 100, 1800)));
         await attached.disconnect().catch(() => undefined);
         return { status: "running", output: redactSecrets(chunks.join("").slice(-16000)) };
