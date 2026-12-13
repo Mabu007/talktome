@@ -1,6 +1,6 @@
-# TalkToMe Workspace
+# eSirVibe Workspace
 
-TalkToMe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
+eSirVibe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
 
 ## Current workspace
 
@@ -15,6 +15,7 @@ TalkToMe is an AI-native infinite workspace built around one shared Excalidraw b
 - Chat and Voice interaction modes, with Voice selected by default.
 - Profile popover contains OpenRouter settings and node management.
 - OpenRouter key remains server-side; the browser stores node and board state locally.
+- Existing TalkToMe browser storage keys are intentionally retained so previously saved workspaces survive the rebrand.
 - React + TypeScript + Vite + Node.
 
 ## Run locally

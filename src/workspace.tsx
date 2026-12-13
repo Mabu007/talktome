@@ -938,8 +938,8 @@ function App() {
     <main className="workspace-shell">
       <header className="app-bar">
         <div className="brand-lockup">
-          <div className="brand-mark">t</div>
-          <span className="brand-name">talk<span>to</span>me</span>
+          <div className="brand-mark">e</div>
+          <span className="brand-name">eSir<span>Vibe</span></span>
         </div>
 
         <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
@@ -1094,11 +1094,11 @@ function App() {
         <div className={"board-stage background-" + backgroundMode}>
           <div className="board-canvas">
             <ExcalidrawCanvas
-              onExcalidrawAPI={onCanvasReady}
+              excalidrawAPI={onCanvasReady}
               onChange={onCanvasChange}
               theme="light"
               langCode="en"
-              name="TalkToMe Workspace"
+              name="eSirVibe Workspace"
               UIOptions={{
                 welcomeScreen: false,
                 canvasActions: {
@@ -1217,7 +1217,7 @@ function App() {
               )}
               {(activeSession?.messages || []).map((message: DisplayMessage, index: number) => (
                 <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
-                  <div className="message-role">{message.role === "user" ? "YOU" : "TALKToME"}</div>
+                  <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
                   <div className="message-text">{message.content}</div>
                 </div>
               ))}

@@ -2,7 +2,7 @@
 
 ## V1 shape
 
-TalkToMe is a browser-first application backed by a small Node.js HTTP server.
+eSirVibe is a browser-first application backed by a small Node.js HTTP server.
 
 - The browser owns microphone capture, lightweight energy-based VAD, optional camera presence, the SVG character, audio playback and Kokoro inference.
 - Node owns provider credentials, streamed LLM requests, an allowlisted tool registry and the optional hosted transcription proxy.
@@ -40,7 +40,7 @@ LiveKit Agents for Node.js and the browser SDK are viable current options for ro
 
 The backend accepts an OpenAI-compatible Chat Completions endpoint through environment variables. The browser never receives provider credentials. Content is streamed to the client as SSE.
 
-The only included tool is the read-only get_local_time demonstration. Tool calls are executed through a server-side allowlist, with a bounded three-round tool loop. No shell, arbitrary terminal, filesystem, browser automation or unrestricted computer access is exposed.
+The backend publishes a fixed allowlist of OpenAI-compatible tools to the selected model. The browser receives completed streamed tool calls and executes only named, supported operations against the active Excalidraw API. Board operations include text, shapes, arrows and flowcharts; selection editing and deletion; clearing; zoom-to-fit; board inspection; and local time. The agent cannot run shell commands, arbitrary JavaScript, filesystem operations or unrestricted browser automation.
 
 ## Camera and privacy
 
