@@ -54,10 +54,11 @@ function intArg(value: unknown, fallback: number, min: number, max: number): num
 }
 function isDangerousCommand(command: string): boolean {
   return [
-    /(^|[;&|]\s*)sudo\b/i, /\brm\s+(-[a-z]*\s*)?(-rf|-fr)\s+\/(\s|$)/i, /\bmkfs(\.|$)/i,
+    /(^|[;&|]\s*)sudo\b/i, /\b(rm|rmdir)\b/i, /\bmkfs(\.|\s|$)/i,
     /\bdd\s+if=/i, /\b(shutdown|reboot|poweroff|halt)\b/i, /:\s*\(\s*\)\s*\{/,
-    /\bchmod\s+(-R\s+)?777\s+\//i, /\bchown\s+-R\s+[^ ]+\s+\//i, /\bmount\s+\/dev\//i,
-    /\bkill\s+-9\s+1\b/i, /\b(curl|wget)\b[^;\n|]*\|\s*(ba)?sh\b/i
+    /\b(chmod|chown)\b/i, /\bmount\s+\/dev\//i,
+    /\b(kill|pkill)\b/i, /\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f)/i,
+    /\b(curl|wget)\b[^;\n|]*\|\s*(ba)?sh\b/i, /\bnpm\s+publish\b/i
   ].some((pattern) => pattern.test(command));
 }
 function publicHttpUrl(raw: string): URL {

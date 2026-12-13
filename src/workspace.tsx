@@ -879,7 +879,7 @@ function App() {
       patchExecution(node.id, { status: waiting ? "waiting" : "failed", error: e.message || "The execution environment could not be created." });
       appendExecutionLog(node.id, e.message || "The execution environment could not be created.", "error");
       setNotice(title + " node created, but its provider is unavailable.");
-      return { nodeId: node.id, status: waiting ? "waiting" : "failed", title };
+      return { nodeId: node.id, status: waiting ? "waiting" : "failed", title, error: e.message };
     } finally {
       setExecutionBusyNodeId(null);
     }
@@ -1484,6 +1484,11 @@ function App() {
               <button role="menuitem" onClick={() => createNode("terminal")}><Icon name="terminal"/><span><strong>Terminal</strong><small>{executionCapabilities?.providers?.terminal?.configured ? "E2B sandbox available" : "Requires E2B_API_KEY"}</small></span></button>
               <button role="menuitem" onClick={() => createNode("browser")}><Icon name="globe"/><span><strong>Browser</strong><small>{executionCapabilities?.providers?.browser?.configured ? "Browserbase available" : "Requires Browserbase credentials"}</small></span></button>
               <button role="menuitem" onClick={() => createNode("app")}><Icon name="app"/><span><strong>App · GitHub</strong><small>{executionCapabilities?.providers?.apps?.github?.configured ? "Read-only connector available" : "Requires GITHUB_TOKEN"}</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "gmail")}><Icon name="app"/><span><strong>App · Gmail</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "whatsapp")}><Icon name="app"/><span><strong>App · WhatsApp</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "youtube")}><Icon name="app"/><span><strong>App · YouTube</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "drive")}><Icon name="app"/><span><strong>App · Google Drive</strong><small>Connector unavailable until configured</small></span></button>
+              <button role="menuitem" onClick={() => void createExecutionNode("app", "canva")}><Icon name="app"/><span><strong>App · Canva</strong><small>Connector unavailable until configured</small></span></button>
             </div>}
           </div>
           <div className="workspace-menu-wrap" ref={workspaceMenuRef}>
