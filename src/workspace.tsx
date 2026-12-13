@@ -800,7 +800,7 @@ function App() {
     commitWorkspace((previous) => ({
       ...previous,
       nodes: previous.nodes.map((node) => node.id === nodeId
-        ? { ...node, updatedAt: Date.now(), execution: { ...node.execution, logs: [...node.execution.logs, makeExecutionLog(message, level)].slice(-240) }
+        ? { ...node, updatedAt: Date.now(), execution: { ...node.execution, logs: [...node.execution.logs, makeExecutionLog(message, level)].slice(-240) } }
         : node)
     }));
   }
@@ -952,7 +952,7 @@ function App() {
           ...previous,
           edges,
           nodes: previous.nodes.map((node) => node.id === destinationNodeId
-            ? { ...node, execution: { ...node.execution, inputData: { ...node.execution.inputData, [key]: output }, logs: [...node.execution.logs, makeExecutionLog("Received data from " + source.title, "info")].slice(-240) }
+            ? { ...node, execution: { ...node.execution, inputData: { ...node.execution.inputData, [key]: output }, logs: [...node.execution.logs, makeExecutionLog("Received data from " + source.title, "info")].slice(-240) } }
             : node)
         }));
         return { passed: true, sourceNodeId, destinationNodeId, key, output };
