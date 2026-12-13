@@ -142,8 +142,8 @@ class E2BTerminalProvider implements ExecutionProviderAdapter {
           onStderr: (chunk: string) => stderr.push(chunk),
           retainOutput: true
         } as any);
-        const out = redactSecrets([stdout.join(""), result.stdout || ""].join("").slice(-24000));
-        const err = redactSecrets([stderr.join(""), result.stderr || ""].join("").slice(-12000));
+        const out = redactSecrets((stdout.join("") || result.stdout || "").slice(-24000));
+        const err = redactSecrets((stderr.join("") || result.stderr || "").slice(-12000));
         return { status: "completed", exitCode: result.exitCode, stdout: out, stderr: err, output: [out, err].filter(Boolean).join("\n"), cwd };
       }
       case "terminal_close":

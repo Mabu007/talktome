@@ -961,10 +961,29 @@ function App() {
         return performNodeAction(String(args.nodeId || ""), "terminal_run", { command: args.command, cwd: args.cwd, timeoutMs: args.timeoutMs });
       case "terminal_read":
         return performNodeAction(String(args.nodeId || ""), "terminal_read", {});
+      case "terminal_input":
+        return performNodeAction(String(args.nodeId || ""), "terminal_input", { input: args.input });
+      case "workspace_inspect_node": {
+        const node = workspaceRef.current.nodes.find((item) => item.id === String(args.nodeId || ""));
+        if (!node) return { error: "Node not found." };
+        return {
+          id: node.id, title: node.title, kind: node.kind,
+          status: node.execution.status, provider: node.execution.provider,
+          inputData: node.execution.inputData, outputData: node.execution.outputData,
+          error: node.execution.error, recentLogs: node.execution.logs.slice(-12)
+        };
+      }
       case "browser_navigate":
         return performNodeAction(String(args.nodeId || ""), "browser_navigate", { url: args.url });
       case "browser_inspect":
         return performNodeAction(String(args.nodeId || ""), "browser_inspect", {});
+      case "browser_scroll":
+        return performNodeAction(String(args.nodeId || ""), "browser_scroll", { amount: args.amount });
+      case "browser_screenshot": {
+        const result = await performNodeAction(String(args.nodeId || ""), "browser_screenshot", {});
+        const { screenshotBase64, ...summary } = result;
+        return { ...summary, screenshotCaptured: Boolean(screenshotBase64) };
+      }
       case "browser_click":
         return performNodeAction(String(args.nodeId || ""), "browser_click", { selector: args.selector });
       case "browser_fill":
@@ -1075,19 +1094,32 @@ function App() {
           }))
         });
 
-        for (const call of calls) {
+        const parallelSafeNames = new Set([
+          "workspace_create_node", "workspace_inspect_node",
+          "terminal_run", "terminal_read", "terminal_input",
+          "browser_navigate", "browser_inspect", "browser_scroll", "browser_screenshot", "browser_click", "browser_fill",
+          "app_execute"
+        ]);
+        const targetIds = calls.map((call) => {
+          try { return String(parseToolArguments(call.arguments).nodeId || ""); } catch { return ""; }
+        }).filter(Boolean);
+        const canRunInParallel = calls.length > 1 &&
+          calls.every((call) => parallelSafeNames.has(call.name)) &&
+          targetIds.length === new Set(targetIds).size;
+        const executeOne = async (call: ToolCall) => {
           setNotice("Working on: " + call.name.replaceAll("_", " ") + "…");
-          let result: unknown;
-          try {
-            result = await executeWorkspaceTool(api, call);
-          } catch (error) {
-            result = { error: error instanceof Error ? error.message : "Workspace operation failed." };
-          }
-          history.push({
-            role: "tool",
-            tool_call_id: call.id,
-            content: JSON.stringify(result)
-          });
+          try { return { call, result: await executeWorkspaceTool(api, call) }; }
+          catch (error) { return { call, result: { error: error instanceof Error ? error.message : "Workspace operation failed." } }; }
+        };
+        const results = canRunInParallel
+          ? await Promise.all(calls.map(executeOne))
+          : await (async () => {
+              const output = [];
+              for (const call of calls) output.push(await executeOne(call));
+              return output;
+            })();
+        for (const item of results) {
+          history.push({ role: "tool", tool_call_id: item.call.id, content: JSON.stringify(item.result) });
         }
 
         updateSession(currentId, (session) => ({

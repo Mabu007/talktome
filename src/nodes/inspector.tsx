@@ -31,6 +31,10 @@ export function ExecutionNodeInspector({ node, onClose, onAction }: Props) {
   const metadata = execution.metadata || {};
   const logs = execution.logs || [];
 
+  useEffect(() => {
+    setPendingCommand(typeof metadata.pendingCommand === "string" ? metadata.pendingCommand : "");
+  }, [node.id, metadata.pendingCommand]);
+
   async function perform(action: string, args: Record<string, unknown> = {}) {
     setBusy(true);
     setLocalError("");

@@ -190,6 +190,16 @@ const tools: AgentToolDefinition[] = [
     parameters: { type: "object", properties: { nodeId: string }, required: ["nodeId"], additionalProperties: false }
   },
   {
+    name: "terminal_input",
+    description: "Send text or keystrokes into an existing interactive terminal PTY.",
+    parameters: { type: "object", properties: { nodeId: string, input: string }, required: ["nodeId", "input"], additionalProperties: false }
+  },
+  {
+    name: "workspace_inspect_node",
+    description: "Inspect an existing node's type, status, provider, latest output, error and recent activity logs. Do not expose session credentials.",
+    parameters: { type: "object", properties: { nodeId: string }, required: ["nodeId"], additionalProperties: false }
+  },
+  {
     name: "browser_navigate",
     description: "Navigate an existing Browserbase browser node to a public http/https URL. Private and local network destinations are blocked.",
     parameters: { type: "object", properties: { nodeId: string, url: string }, required: ["nodeId", "url"], additionalProperties: false }
@@ -197,6 +207,16 @@ const tools: AgentToolDefinition[] = [
   {
     name: "browser_inspect",
     description: "Inspect the current page title, URL, visible text and open tabs in an existing browser node.",
+    parameters: { type: "object", properties: { nodeId: string }, required: ["nodeId"], additionalProperties: false }
+  },
+  {
+    name: "browser_scroll",
+    description: "Scroll the current page in an existing browser node.",
+    parameters: { type: "object", properties: { nodeId: string, amount: number }, required: ["nodeId"], additionalProperties: false }
+  },
+  {
+    name: "browser_screenshot",
+    description: "Capture a screenshot of the current page in an existing browser node. The screenshot is saved on the node for the user to inspect.",
     parameters: { type: "object", properties: { nodeId: string }, required: ["nodeId"], additionalProperties: false }
   },
   {
