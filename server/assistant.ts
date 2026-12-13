@@ -204,23 +204,25 @@ function stringArray(value: unknown): string[] {
     .map((item) => item.trim().slice(0, 500));
 }
 
-export interface NormalisedBriefProposal {
-  ready: boolean;
-  clarificationQuestions: string[];
-  brief?: {
-    title: string;
-    objective: string;
-    background: string;
-    requirements: string[];
-    constraints: string[];
-    deliverables: string[];
-    proposedProcesses: ProposedProcess[];
-    requiredResources: string[];
-    successCriteria: string[];
-    approvalRequirements: string[];
-    executionConfig: Record<string, unknown>;
-  };
-}
+export type NormalisedBriefProposal =
+  | { ready: false; clarificationQuestions: string[] }
+  | {
+      ready: true;
+      clarificationQuestions: string[];
+      brief: {
+        title: string;
+        objective: string;
+        background: string;
+        requirements: string[];
+        constraints: string[];
+        deliverables: string[];
+        proposedProcesses: ProposedProcess[];
+        requiredResources: string[];
+        successCriteria: string[];
+        approvalRequirements: string[];
+        executionConfig: Record<string, unknown>;
+      };
+    };
 
 export function normaliseBriefProposal(value: unknown): NormalisedBriefProposal {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("The model did not return a brief object.");
