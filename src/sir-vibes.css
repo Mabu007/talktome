@@ -35,7 +35,6 @@
 .sirvibes-flame-center { animation: sirvibes-center-flick 1.52s ease-in-out infinite alternate; }
 .sirvibes-flame-right { animation: sirvibes-right-flick 1.28s ease-in-out infinite alternate; }
 .sirvibes-flame-head { transform-origin: 120px 220px; animation: sirvibes-head-breathe 3.2s ease-in-out infinite; }
-.sirvibes-flame-highlight { opacity: .5; }
 .sirvibes-face { transform-origin: 120px 180px; }
 .sirvibes-eye {
   --eye-rest: 1;

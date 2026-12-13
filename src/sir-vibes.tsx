@@ -84,14 +84,10 @@ export function SirVibes({
         <svg className="sirvibes-flame-svg" viewBox="0 0 240 280" role="img"
           aria-label={mood === "speaking" ? "Sir Vibes is speaking" : mood === "listening" ? "Sir Vibes is listening" : "Sir Vibes flame face"}>
           <defs>
-            <linearGradient id="sir-flame-fill" x1=".14" y1="0" x2=".8" y2="1">
+            <linearGradient id="sir-flame-fill" gradientUnits="userSpaceOnUse" x1="15" y1="0" x2="225" y2="280">
               <stop offset="0" stopColor="#ff5a00"/>
               <stop offset=".48" stopColor="#ff3d00"/>
               <stop offset="1" stopColor="#f62908"/>
-            </linearGradient>
-            <linearGradient id="sir-flame-light" x1="0" y1="0" x2=".8" y2="1">
-              <stop offset="0" stopColor="#ff7a16" stopOpacity=".42"/>
-              <stop offset="1" stopColor="#ff3b00" stopOpacity="0"/>
             </linearGradient>
           </defs>
 
@@ -108,9 +104,6 @@ export function SirVibes({
             <path className="sirvibes-flame-head"
               d="M28 147 C49 119 81 109 114 120 C145 107 181 120 204 146 C230 176 230 214 208 242 C185 269 149 280 110 273 C68 267 35 244 21 211 C11 187 14 165 28 147 Z"
               fill="url(#sir-flame-fill)"/>
-            <path className="sirvibes-flame-highlight"
-              d="M52 154 C70 131 94 126 116 132 C142 123 172 132 190 151"
-              fill="none" stroke="url(#sir-flame-light)" strokeWidth="10" strokeLinecap="round"/>
           </g>
 
           <g className="sirvibes-face">
