@@ -494,3 +494,90 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .integration-unavailable { padding:10px; border:1px dashed #e5d9c6; border-radius:8px; color:#88734f; background:#fffbf1; font-size:9px; line-height:1.5; }
 .app-output { padding:10px; border-radius:8px; background:#f8f7fa; color:#55515e; }
 @media (max-width:650px) { .execution-inspector { width:100%; max-width:none; } .browser-live-frame { height:250px; } }
+
+
+/* eSirVibe work-window language: calm, tactile and clearly distinct from a flowchart. */
+.semantic-node-overlay { pointer-events:none; }
+.semantic-node-edges { display:none !important; }
+.semantic-node.node-window {
+  width:264px;
+  min-height:184px;
+  display:flex;
+  flex-direction:column;
+  gap:11px;
+  padding:14px;
+  overflow:hidden;
+  border:1px solid #e8e5f1;
+  border-radius:17px;
+  background:rgba(255,255,255,.97);
+  box-shadow:0 12px 34px rgba(39,31,70,.09),0 2px 7px rgba(39,31,70,.04);
+  transition:border-color .16s ease,box-shadow .16s ease,background .16s ease;
+}
+.semantic-node.node-window::before {
+  position:absolute;
+  inset:0 auto 0 0;
+  width:3px;
+  content:"";
+  background:linear-gradient(180deg,#9b83e8,#6c55cb);
+  opacity:.8;
+}
+.semantic-node.node-window:hover {
+  border-color:#c9c0eb;
+  background:#fff;
+  box-shadow:0 16px 38px rgba(39,31,70,.13),0 3px 9px rgba(39,31,70,.05);
+}
+.semantic-node.node-window.selected {
+  border-color:#9079dc;
+  box-shadow:0 0 0 3px rgba(124,99,206,.13),0 16px 38px rgba(39,31,70,.12);
+}
+.semantic-node.node-window.execution-node::before { background:linear-gradient(180deg,#af98f0,#7158cb); }
+.node-window .semantic-node-head { min-height:36px; gap:9px; }
+.node-window-icon {
+  width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;
+  border:1px solid #e9e3fa;border-radius:10px;color:#7159c5;background:#f4f0ff;
+}
+.node-window-icon svg { width:16px;height:16px; }
+.node-window.kind-project .node-window-icon { color:#547f9e;background:#eef5fb;border-color:#e0edf7; }
+.node-window.kind-learning .node-window-icon { color:#92704b;background:#faf4e9;border-color:#f2e8d8; }
+.node-window-heading { min-width:0;display:flex;flex:1;flex-direction:column;gap:3px; }
+.node-window-heading .semantic-node-kind {
+  min-height:auto;padding:0;color:#7865bc;background:transparent;border-radius:0;
+  font-size:8px;letter-spacing:.11em;
+}
+.node-window-heading small { overflow:hidden;color:#9b97a5;font-size:8px;text-overflow:ellipsis;white-space:nowrap; }
+.node-window .semantic-node-spacer { flex:0 0 0; }
+.node-window .semantic-node-head > button {
+  width:25px;height:25px;border:1px solid #eeeaf5;border-radius:8px;color:#90899f;background:#fff;
+}
+.node-window .semantic-node-head > button:hover { color:#6d55c4;background:#f7f4ff; }
+.node-window .semantic-node-title {
+  display:block;overflow:hidden;color:#2e2b38;font-size:15px;font-weight:750;
+  letter-spacing:-.025em;text-overflow:ellipsis;white-space:nowrap;
+}
+.node-window-activity {
+  min-height:35px;display:flex;align-items:flex-start;gap:8px;
+  color:#777382;font-size:9px;line-height:1.5;
+}
+.node-window-activity > span:last-child {
+  display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow-wrap:anywhere;
+}
+.node-activity-light { width:7px;height:7px;flex:0 0 7px;margin-top:4px;border-radius:50%;background:#9e91d2;box-shadow:0 0 0 3px #f1edfb; }
+.node-activity-light.resource { background:#7e69cf;box-shadow:0 0 0 3px #f0ecfb; }
+.node-window-meta {
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding-top:8px;border-top:1px solid #f0edf5;color:#a19daa;font-size:7px;font-weight:800;letter-spacing:.08em;
+}
+.node-window .semantic-node-foot { min-height:25px;margin-top:auto;padding-top:7px;border-top:0;color:#aaa6b1;font-size:7px; }
+.node-window .semantic-node-foot button {
+  min-width:58px;padding:6px 10px;border:1px solid #e9e3f8;border-radius:8px;
+  color:#6d56be;background:#f7f4ff;font-size:8px;font-weight:750;
+}
+.node-window .semantic-node-foot button:hover { border-color:#d7cdf4;background:#f0ebff; }
+.node-window .node-status-pill { max-width:78px;padding:4px 7px;font-size:7px;letter-spacing:.04em; }
+.node-window .node-status-pill.state-running { color:#387b62;background:#e9f6ef; }
+.node-window .node-status-pill.state-completed { color:#4c846b;background:#edf7f0; }
+.node-window .node-status-pill.state-waiting { color:#986e35;background:#fff6e8; }
+.node-window .node-status-pill.state-failed { color:#ae4e4c;background:#fff0ef; }
+.node-window .node-status-pill.state-initializing { color:#6d5ab6;background:#f1edff; }
+.node-window .node-status-pill.state-cancelled { color:#817d87;background:#f2f0f4; }
