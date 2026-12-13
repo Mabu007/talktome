@@ -268,7 +268,7 @@ function ConversationPage({conversations,activeId,setActiveId,messages,setMessag
   },[activeId,busy,messages,onNotice,session.access_token,session.user.id,setActiveId,setMessages,workspaceId]);
   sendRef.current=send;
   useEffect(()=>{
-    const controller=new VoiceInputController({onTranscript:(transcript)=>void sendRef.current(transcript),onInterim:(value)=>setMicLabel(value?"Hearing: "+value:"Listening…"),onStatus:setMicLabel,onError:(message)=>onNotice({kind:"warning",message})});
+    const controller=new VoiceInputController({onTranscript:(transcript)=>void sendRef.current(transcript),onInterim:(value)=>setMicLabel(value?"Hearing: "+value:"Listening…"),onActivity:(active)=>{if(active)setMicLabel("Speech detected");},onStatus:setMicLabel,onError:(message)=>onNotice({kind:"warning",message})});
     voice.current=controller;return()=>{void controller.stop();voice.current=null;};
   },[onNotice]);
   useEffect(()=>{endRef.current?.scrollIntoView({behavior:"smooth",block:"end"});},[messages,stream]);
