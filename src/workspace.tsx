@@ -1506,7 +1506,7 @@ function App() {
 
         <div className="header-controls">
           <div className="node-create-wrap" ref={nodeCreateRef}>
-            <button className="new-node-trigger" type="button" onClick={() => { setNodeCreateOpen((open) => !open); setWorkspaceMenuOpen(false); setProfileOpen(false); }} aria-expanded={nodeCreateOpen}><Icon name="plus"/><span>New node</span><Icon name="chevron"/></button>
+            <button className="new-node-trigger" type="button" onClick={() => { setNodeCreateOpen((open) => !open); setWorkspaceMenuOpen(false); setProfileOpen(false); }} aria-expanded={nodeCreateOpen}><Icon name="plus"/><span>New window</span><Icon name="chevron"/></button>
             {nodeCreateOpen && <div className="node-create-menu" role="menu">
               <div className="popover-kicker">CREATE A WORKSPACE WINDOW</div>
               <button role="menuitem" onClick={() => createNode("chat")}><Icon name="message"/><span><strong>Conversation</strong><small>Express intent and build context</small></span></button>
@@ -1658,7 +1658,7 @@ function App() {
                             <span className="session-meta"><strong>{node.title}</strong><small>{node.kind.toUpperCase()} · {node.messages.length} messages · {node.hidden ? "Minimised" : "Visible"}</small></span>
                           </button>
                           <button className="session-delete" title={node.hidden ? "Restore window" : "Minimise window"} onClick={() => toggleNodeHidden(node.id)}><Icon name={node.hidden ? "eye" : "eyeOff"}/></button>
-                          <button className="session-delete" title="Delete node" onClick={() => deleteNode(node.id)}><Icon name="trash"/></button>
+                          {!["terminal","browser","app"].includes(node.kind) && <button className="session-delete" title="Delete workspace window" onClick={() => deleteNode(node.id)}><Icon name="trash"/></button>}
                         </div>
                       ))}
                     </div>
