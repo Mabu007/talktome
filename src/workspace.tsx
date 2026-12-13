@@ -585,21 +585,21 @@ function App() {
       const height = stage.clientHeight;
       const zoom = viewTransform.zoom || 1;
       if (!activeSession || activeSession.hidden) {
-        setSirPosition({ x: 22, y: Math.max(18, height - 210) });
+        setSirPosition({ x: 18, y: Math.max(18, height - 300) });
         return;
       }
 
       const nodeLeft = (activeSession.x + viewTransform.scrollX) * zoom;
       const nodeTop = (activeSession.y + viewTransform.scrollY) * zoom;
       const nodeWidth = 232 * zoom;
-      const avatarWidth = 158;
-      const avatarHeight = 220;
+      const avatarWidth = 190;
+      const avatarHeight = 300;
       const rightSpace = width - (nodeLeft + nodeWidth);
       const preferredX = rightSpace >= avatarWidth + 18
         ? nodeLeft + nodeWidth + 14
         : nodeLeft - avatarWidth - 14;
       const x = Math.max(8, Math.min(Math.max(8, width - avatarWidth - 8), preferredX));
-      const y = Math.max(8, Math.min(Math.max(8, height - avatarHeight - 8), nodeTop + 6));
+      const y = Math.max(8, Math.min(Math.max(8, height - avatarHeight - 8), nodeTop - 45));
       setSirPosition((current) =>
         current && Math.abs(current.x - x) < 2 && Math.abs(current.y - y) < 2
           ? current
@@ -609,8 +609,8 @@ function App() {
       const targetX = (activeSession.x + viewTransform.scrollX + 116) * zoom;
       const targetY = (activeSession.y + viewTransform.scrollY + 70) * zoom;
       setSirGaze({
-        x: Math.max(-1, Math.min(1, (targetX - (x + 79)) / 150)),
-        y: Math.max(-1, Math.min(1, (targetY - (y + 92)) / 140))
+        x: Math.max(-1, Math.min(1, (targetX - (x + 95)) / 160)),
+        y: Math.max(-1, Math.min(1, (targetY - (y + 155)) / 150))
       });
     };
 
@@ -1051,8 +1051,8 @@ function App() {
     const stage = stageRef.current;
     if (!stage) return;
     setSirPosition({
-      x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 150), next.x)),
-      y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 205), next.y))
+      x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 190), next.x)),
+      y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 300), next.y))
     });
   }
 
@@ -1061,8 +1061,8 @@ function App() {
     const bounds = event.currentTarget.getBoundingClientRect();
     const pointerX = event.clientX - bounds.left;
     const pointerY = event.clientY - bounds.top;
-    const nextX = Math.max(-1, Math.min(1, (pointerX - (sirPosition.x + 79)) / 135));
-    const nextY = Math.max(-1, Math.min(1, (pointerY - (sirPosition.y + 92)) / 130));
+    const nextX = Math.max(-1, Math.min(1, (pointerX - (sirPosition.x + 95)) / 150));
+    const nextY = Math.max(-1, Math.min(1, (pointerY - (sirPosition.y + 155)) / 145));
     setSirGaze((current) =>
       Math.abs(current.x - nextX) < .035 && Math.abs(current.y - nextY) < .035
         ? current
@@ -1074,8 +1074,8 @@ function App() {
     if (!activeSession || !sirPosition) return;
     const target = nodeScreenPoint(activeSession);
     setSirGaze({
-      x: Math.max(-1, Math.min(1, (target.x - (sirPosition.x + 79)) / 150)),
-      y: Math.max(-1, Math.min(1, (target.y - (sirPosition.y + 92)) / 140))
+      x: Math.max(-1, Math.min(1, (target.x - (sirPosition.x + 95)) / 160)),
+      y: Math.max(-1, Math.min(1, (target.y - (sirPosition.y + 155)) / 150))
     });
   }
 
