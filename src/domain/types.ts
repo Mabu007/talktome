@@ -2,6 +2,7 @@ export type EntityId = string;
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
 export type BriefStatus = "draft" | "pending_approval" | "approved" | "scheduled" | "archived";
+export type BriefCreationMethod = "conversation" | "manual" | "existing_work";
 export type ExecutionStatus = "queued" | "initializing" | "running" | "waiting" | "completed" | "failed" | "cancelled";
 export type ProcessStatus = "draft" | "queued" | "initializing" | "running" | "waiting" | "blocked" | "completed" | "failed" | "cancelled";
 export type ResourceKind = "terminal" | "browser" | "application" | "model" | "api" | "database" | "filesystem" | "cloud";
@@ -86,6 +87,8 @@ export interface Brief {
   workspaceId: EntityId;
   title: string;
   status: BriefStatus;
+  creationMethod: BriefCreationMethod;
+  originConversationId: EntityId | null;
   currentVersionId: EntityId;
   createdBy: EntityId;
   createdAt: number;
