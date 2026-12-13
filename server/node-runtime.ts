@@ -11,7 +11,12 @@ type RuntimeAction =
 export interface ExecutionProviderAdapter {
   readonly id: string;
   create(input: Record<string, unknown>): Promise<Record<string, unknown>>;
-  execute(session: Record<string, unknown>, action: RuntimeAction, args: Record<string, unknown>): Promise<Record<string, unknown>>;
+  execute(
+    session: Record<string, unknown>,
+    action: RuntimeAction,
+    args: Record<string, unknown>,
+    onEvent?: (event: Record<string, unknown>) => void
+  ): Promise<Record<string, unknown>>;
 }
 function sendJson(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent || response.writableEnded) return;
@@ -106,7 +111,12 @@ class E2BTerminalProvider implements ExecutionProviderAdapter {
       message: "Isolated Linux shell created."
     };
   }
-  async execute(session: Record<string, unknown>, action: RuntimeAction, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async execute(
+    session: Record<string, unknown>,
+    action: RuntimeAction,
+    args: Record<string, unknown>,
+    onEvent?: (event: Record<string, unknown>) => void
+  ): Promise<Record<string, unknown>> {
     const sandboxId = stringArg(session.sandboxId, "", 200);
     const pid = intArg(session.processId, 0, 1, 2147483647);
     if (!sandboxId || !pid) throw new Error("Terminal session reference is missing. Recreate this terminal node.");
@@ -139,8 +149,14 @@ class E2BTerminalProvider implements ExecutionProviderAdapter {
         const cwd = stringArg(args.cwd, stringArg(session.cwd, "/home/user", 300), 300);
         const result = await sandbox.commands.run(command, {
           cwd, timeoutMs: intArg(args.timeoutMs, 25000, 1000, 30000),
-          onStdout: (chunk: string) => stdout.push(chunk),
-          onStderr: (chunk: string) => stderr.push(chunk),
+          onStdout: (chunk: string) => {
+            stdout.push(chunk);
+            onEvent?.({ stream: "stdout", text: redactSecrets(chunk) });
+          },
+          onStderr: (chunk: string) => {
+            stderr.push(chunk);
+            onEvent?.({ stream: "stderr", text: redactSecrets(chunk) });
+          },
           retainOutput: true
         } as any);
         const out = redactSecrets((stdout.join("") || result.stdout || "").slice(-24000));
@@ -330,7 +346,26 @@ export async function handleNodeApi(request: IncomingMessage, response: ServerRe
       if (!provider) throw new Error("Unsupported execution node type.");
       const session = body.session && typeof body.session === "object" && !Array.isArray(body.session) ? body.session as Record<string, unknown> : {};
       const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? body.args as Record<string, unknown> : {};
-      sendJson(response, 200, await provider.execute(session, stringArg(body.action) as RuntimeAction, args));
+      const action = stringArg(body.action) as RuntimeAction;
+      if (stringArg(body.kind) === "terminal" && action === "terminal_run") {
+        response.writeHead(200, {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Cache-Control": "no-store, no-transform",
+          "X-Accel-Buffering": "no"
+        });
+        try {
+          const result = await provider.execute(session, action, args, (event) => {
+            if (!response.writableEnded) response.write(JSON.stringify({ type: "event", event }) + "\n");
+          });
+          if (!response.writableEnded) response.end(JSON.stringify({ type: "result", result }) + "\n");
+        } catch (error) {
+          const code = (error as { code?: string })?.code;
+          const message = error instanceof Error ? redactSecrets(error.message) : "Terminal command failed.";
+          if (!response.writableEnded) response.end(JSON.stringify({ type: "error", code: code || "node_runtime_error", error: message }) + "\n");
+        }
+        return;
+      }
+      sendJson(response, 200, await provider.execute(session, action, args));
       return;
     }
     sendJson(response, 404, { error: "Unknown node runtime route." });

@@ -826,9 +826,13 @@ function App() {
         let status = (result.status || current.status) as ExecutionState;
         if (node.kind === "terminal" && action === "terminal_run" && result.status === "completed") status = "running";
         const logs = [...current.logs];
-        if (typeof result.output === "string" && result.output) logs.push(makeExecutionLog(result.output, "stdout"));
-        if (typeof result.stdout === "string" && result.stdout) logs.push(makeExecutionLog(result.stdout, "stdout"));
-        if (typeof result.stderr === "string" && result.stderr) logs.push(makeExecutionLog(result.stderr, "stderr"));
+        if (result.streamed !== true) {
+          if (typeof result.output === "string" && result.output) logs.push(makeExecutionLog(result.output, "stdout"));
+          else {
+            if (typeof result.stdout === "string" && result.stdout) logs.push(makeExecutionLog(result.stdout, "stdout"));
+            if (typeof result.stderr === "string" && result.stderr) logs.push(makeExecutionLog(result.stderr, "stderr"));
+          }
+        }
         if (typeof result.message === "string" && result.message) logs.push(makeExecutionLog(result.message, "info"));
         const outputData = result.result !== undefined ? result.result
           : (action === "terminal_run" || action === "browser_inspect" || action === "app_execute") ? result
@@ -892,14 +896,20 @@ function App() {
     const session = (node.execution.metadata.runtimeSession || {}) as Record<string, unknown>;
     setExecutionBusyNodeId(nodeId);
     try {
+      let streamed = false;
       const result = await runtimeClientRef.current.action({
         nodeId,
         kind: node.kind as "terminal" | "browser" | "app",
         session,
         action,
         args
+      }, (event) => {
+        const output = typeof event.text === "string" ? event.text : "";
+        if (!output) return;
+        streamed = true;
+        appendExecutionLog(nodeId, output, event.stream === "stderr" ? "stderr" : "stdout");
       });
-      applyExecutionResult(nodeId, action, result);
+      applyExecutionResult(nodeId, action, streamed ? { ...result, streamed: true } : result);
       return result;
     } catch (error) {
       const e = error as Error & { code?: string };
