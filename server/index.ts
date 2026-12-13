@@ -400,7 +400,8 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
       llmConfigured: Boolean(process.env.OPENROUTER_API_KEY),
       provider: "OpenRouter",
       model: defaultModel,
-      sttConfigured: Boolean(process.env.STT_BASE_URL && process.env.STT_API_KEY && process.env.STT_MODEL),
+      sttConfigured: Boolean(process.env.STT_BASE_URL && process.env.STT_API_KEY && process.env.STT_MODEL)
+    });
     return;
   }
 
