@@ -24,10 +24,32 @@ export function removeDirectedEdge(edges: WorkspaceEdge[], edgeId: string): Work
 export function dependenciesForNode(edges: WorkspaceEdge[], nodeId: string): string[] {
   return edges.filter((edge) => edge.destinationNodeId === nodeId && edge.type === "dependency").map((edge) => edge.sourceNodeId);
 }
-export function readyNodeIds(nodes: Array<{ id: string; hidden?: boolean; execution?: { status?: string } }>, edges: WorkspaceEdge[]): string[] {
+
+export function hasDependencyPath(edges: WorkspaceEdge[], sourceNodeId: string, destinationNodeId: string): boolean {
+  const pending = [destinationNodeId];
+  const visited = new Set<string>();
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    for (const dependencyId of dependenciesForNode(edges, current)) {
+      if (dependencyId === sourceNodeId) return true;
+      pending.push(dependencyId);
+    }
+  }
+  return false;
+}
+export function readyNodeIds(
+  nodes: Array<{ id: string; hidden?: boolean; execution?: { status?: string; metadata?: Record<string, unknown> } }>,
+  edges: WorkspaceEdge[]
+): string[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const dependencyCompleted = (id: string) => {
+    const execution = byId.get(id)?.execution;
+    return execution?.status === "completed" || execution?.metadata?.lastActionStatus === "completed";
+  };
   return nodes.filter((node) => !node.hidden && (node.execution?.status === "idle" || !node.execution?.status))
-    .filter((node) => dependenciesForNode(edges, node.id).every((id) => byId.get(id)?.execution?.status === "completed"))
+    .filter((node) => dependenciesForNode(edges, node.id).every(dependencyCompleted))
     .map((node) => node.id);
 }
 export function moveGraphNode<T extends PositionedGraphNode>(nodes: T[], nodeId: string, x: number, y: number): T[] {

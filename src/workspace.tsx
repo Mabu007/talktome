@@ -12,7 +12,7 @@ import {
   createExecutionRecord, makeExecutionLog,
   type ExecutionRecord, type ExecutionState, type NodeKind, type WorkspaceEdge, type EdgeType
 } from "./nodes/types";
-import { addDirectedEdge, migrateLegacyEdges, removeNodeEdges, removeDirectedEdge, topologicalNodeIds } from "./nodes/graph";
+import { addDirectedEdge, dependenciesForNode, hasDependencyPath, migrateLegacyEdges, removeNodeEdges, removeDirectedEdge, topologicalNodeIds } from "./nodes/graph";
 import { NodeRuntimeClient, readExecutionToken, writeExecutionToken } from "./nodes/runtime-client";
 import { ExecutionNodeInspector } from "./nodes/inspector";
 
@@ -821,6 +821,12 @@ function App() {
         if (typeof result.screenshotBase64 === "string") metadata.screenshotDataUrl = "data:" + String(result.mimeType || "image/jpeg") + ";base64," + result.screenshotBase64;
         if (result.confirmationRequired && typeof result.command === "string") metadata.pendingCommand = result.command;
         else if (action === "terminal_run") delete metadata.pendingCommand;
+        if (action !== "create") {
+          metadata.lastActionStatus = result.status === "waiting" ? "waiting"
+            : result.status === "failed" ? "failed"
+            : result.status === "cancelled" ? "cancelled" : "completed";
+          metadata.lastActionAt = Date.now();
+        }
         const session = result.session && typeof result.session === "object" ? result.session as Record<string, unknown> : null;
         const sessionId = session ? String(session.sandboxId || session.browserSessionId || current.sessionId || "") : current.sessionId;
         let status = (result.status || current.status) as ExecutionState;
@@ -893,6 +899,15 @@ function App() {
     const node = workspaceRef.current.nodes.find((item) => item.id === nodeId);
     if (!node || !["terminal", "browser", "app"].includes(node.kind)) throw new Error("Execution node not found.");
     if (!executionToken) throw new Error("Enter the execution access token in Settings before using execution nodes.");
+    const pendingDependencies = dependenciesForNode(workspaceRef.current.edges, nodeId)
+      .filter((dependencyId) => {
+        const source = workspaceRef.current.nodes.find((item) => item.id === dependencyId);
+        return source?.execution.status !== "completed" && source?.execution.metadata.lastActionStatus !== "completed";
+      });
+    if (pendingDependencies.length) {
+      const names = pendingDependencies.map((id) => workspaceRef.current.nodes.find((item) => item.id === id)?.title || id);
+      throw new Error("Waiting for upstream node dependencies to complete: " + names.join(", "));
+    }
     const session = (node.execution.metadata.runtimeSession || {}) as Record<string, unknown>;
     setExecutionBusyNodeId(nodeId);
     try {
@@ -1113,9 +1128,27 @@ function App() {
         const targetIds = calls.map((call) => {
           try { return String(parseToolArguments(call.arguments).nodeId || ""); } catch { return ""; }
         }).filter(Boolean);
+        const dependencyConflict = targetIds.some((sourceId) =>
+          targetIds.some((destinationId) =>
+            sourceId !== destinationId && hasDependencyPath(workspaceRef.current.edges, sourceId, destinationId)
+          )
+        );
         const canRunInParallel = calls.length > 1 &&
           calls.every((call) => parallelSafeNames.has(call.name)) &&
-          targetIds.length === new Set(targetIds).size;
+          targetIds.length === new Set(targetIds).size &&
+          !dependencyConflict;
+        const orderedCalls = [...calls];
+        if (!canRunInParallel) {
+          try {
+            const graphOrder = topologicalNodeIds(workspaceRef.current.nodes.map((node) => node.id), workspaceRef.current.edges);
+            const rank = new Map(graphOrder.map((nodeId, index) => [nodeId, index]));
+            orderedCalls.sort((left, right) => {
+              const leftId = (() => { try { return String(parseToolArguments(left.arguments).nodeId || ""); } catch { return ""; } })();
+              const rightId = (() => { try { return String(parseToolArguments(right.arguments).nodeId || ""); } catch { return ""; } })();
+              return (rank.get(leftId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(rightId) ?? Number.MAX_SAFE_INTEGER);
+            });
+          } catch { /* Invalid cycles are rejected at connection time; keep tool order if legacy data is malformed. */ }
+        }
         const executeOne = async (call: ToolCall) => {
           setNotice("Working on: " + call.name.replaceAll("_", " ") + "…");
           try { return { call, result: await executeWorkspaceTool(api, call) }; }
@@ -1125,7 +1158,7 @@ function App() {
           ? await Promise.all(calls.map(executeOne))
           : await (async () => {
               const output = [];
-              for (const call of calls) output.push(await executeOne(call));
+              for (const call of orderedCalls) output.push(await executeOne(call));
               return output;
             })();
         for (const item of results) {

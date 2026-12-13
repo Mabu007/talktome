@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   addDirectedEdge,
   dependenciesForNode,
+  hasDependencyPath,
   migrateLegacyEdges,
   moveGraphNode,
   readyNodeIds,
@@ -43,6 +44,13 @@ test("topological ordering detects cycles and edge cleanup follows node deletion
   assert.deepEqual(topologicalNodeIds(["a", "b", "c"], edges), ["a", "b", "c"]);
   assert.throws(() => topologicalNodeIds(["a", "b"], addDirectedEdge(addDirectedEdge([], "a", "b"), "b", "a")), /cycle/i);
   assert.equal(removeNodeEdges(edges, "b").length, 0);
+});
+
+test("dependency path checks include transitive ancestors", () => {
+  let edges = addDirectedEdge([], "terminal-a", "browser", "dependency");
+  edges = addDirectedEdge(edges, "browser", "terminal-b", "dependency");
+  assert.equal(hasDependencyPath(edges, "terminal-a", "terminal-b"), true);
+  assert.equal(hasDependencyPath(edges, "terminal-b", "terminal-a"), false);
 });
 
 test("node movement changes only the requested position", () => {
