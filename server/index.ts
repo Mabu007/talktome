@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { getToolDefinitions } from "./tools.js";
+import { handleAssistantApi } from "./assistant.js";
 import { getNodeCapabilities, handleNodeApi } from "./node-runtime.js";
 
 const port = Number(process.env.PORT || 8787);
@@ -400,7 +401,11 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
       llmConfigured: Boolean(process.env.OPENROUTER_API_KEY),
       provider: "OpenRouter",
       model: defaultModel,
-      sttConfigured: Boolean(process.env.STT_BASE_URL && process.env.STT_API_KEY && process.env.STT_MODEL)
+      sttConfigured: Boolean(process.env.STT_BASE_URL && process.env.STT_API_KEY && process.env.STT_MODEL),
+      databaseConfigured: Boolean(
+        (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL) &&
+        (process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY)
+      )
     });
     return;
   }
@@ -417,6 +422,11 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
 
   if (url.pathname.startsWith("/api/nodes/")) {
     void handleNodeApi(request, response, url.pathname);
+    return;
+  }
+
+  if (url.pathname === "/api/assistant/turn" || url.pathname === "/api/assistant/propose-brief") {
+    void handleAssistantApi(request, response, url.pathname);
     return;
   }
 
