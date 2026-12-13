@@ -89,8 +89,8 @@ create table if not exists public.messages (
   conversation_id uuid not null,
   role text not null check (role in ('user', 'assistant', 'system')),
   content text not null,
-  context_reference_ids uuid[] not null default '{}',
   created_at timestamptz not null default now(),
+  unique (workspace_id, id),
   foreign key (workspace_id, conversation_id)
     references public.conversations(workspace_id, id) on delete cascade
 );
@@ -107,6 +107,20 @@ create table if not exists public.context_references (
   metadata jsonb not null default '{}',
   created_at timestamptz not null default now(),
   unique (workspace_id, id)
+);
+
+
+
+create table if not exists public.message_context_references (
+  workspace_id uuid not null references public.workspaces(id) on delete cascade,
+  message_id uuid not null,
+  context_reference_id uuid not null,
+  created_at timestamptz not null default now(),
+  primary key (message_id, context_reference_id),
+  foreign key (workspace_id, message_id)
+    references public.messages(workspace_id, id) on delete cascade,
+  foreign key (workspace_id, context_reference_id)
+    references public.context_references(workspace_id, id) on delete cascade
 );
 
 create table if not exists public.briefs (
@@ -227,13 +241,14 @@ create table if not exists public.process_dependencies (
   workspace_id uuid not null references public.workspaces(id) on delete cascade,
   process_id uuid not null,
   depends_on_process_id uuid not null,
+  execution_run_id uuid not null,
   dependency_kind text not null default 'completion' check (dependency_kind in ('completion', 'data')),
   primary key (process_id, depends_on_process_id),
   check (process_id <> depends_on_process_id),
-  foreign key (workspace_id, process_id)
-    references public.processes(workspace_id, id) on delete cascade,
-  foreign key (workspace_id, depends_on_process_id)
-    references public.processes(workspace_id, id) on delete cascade
+  foreign key (workspace_id, process_id, execution_run_id)
+    references public.processes(workspace_id, id, execution_run_id) on delete cascade,
+  foreign key (workspace_id, depends_on_process_id, execution_run_id)
+    references public.processes(workspace_id, id, execution_run_id) on delete cascade
 );
 
 create table if not exists public.resource_definitions (
@@ -285,7 +300,7 @@ create table if not exists public.execution_events (
   foreign key (workspace_id, execution_run_id)
     references public.execution_runs(workspace_id, id) on delete cascade,
   foreign key (workspace_id, process_id, execution_run_id)
-    references public.processes(workspace_id, id, execution_run_id) on delete set null
+    references public.processes(workspace_id, id, execution_run_id) on delete set null (process_id)
 );
 
 create table if not exists public.artifacts (
@@ -326,7 +341,7 @@ create table if not exists public.artifact_versions (
   foreign key (workspace_id, artifact_id)
     references public.artifacts(workspace_id, id) on delete cascade,
   foreign key (workspace_id, created_by_process_id)
-    references public.processes(workspace_id, id) on delete set null
+    references public.processes(workspace_id, id) on delete set null (created_by_process_id)
 );
 
 create table if not exists public.reviews (
@@ -422,7 +437,7 @@ declare
   table_name text;
 begin
   foreach table_name in array array[
-    'conversations', 'messages', 'context_references', 'briefs', 'brief_versions',
+    'conversations', 'messages', 'context_references', 'message_context_references', 'briefs', 'brief_versions',
     'approvals', 'execution_runs', 'processes', 'process_dependencies',
     'resource_definitions', 'resource_sessions', 'execution_events',
     'artifacts', 'artifact_versions', 'reviews', 'automations'

@@ -71,6 +71,12 @@ Conversation, brief, process, resource, artifact and review are separate domain 
 
 The migration uses Supabase Auth identities, workspace-membership checks and row-level security. Provider secrets are deliberately excluded: only public capability metadata and server-side credential references belong in the resource records. The migration is a schema foundation; no Supabase project or credentials were present during the repository audit.
 
+## Process planning foundation
+
+`src/domain/orchestrator.ts` materialises an approved plan snapshot into independently identified process records and private dependency records. It selects runnable batches based on completed prerequisites and a configurable concurrency ceiling, and derives run outcomes strictly from persisted process statuses. It does not execute resources itself; dispatch and durable event updates remain an execution-service concern.
+
+`src/domain/resources.ts` defines an extensible capability registry. E2B, Browserbase, GitHub read-only and OpenRouter can be marked available only from server-observed configuration. Gmail, WhatsApp, YouTube, Drive and Canva remain explicitly unsupported rather than simulated.
+
 ## Migration sequence
 
 1. Land and test the domain model, version/approval invariants and database schema.

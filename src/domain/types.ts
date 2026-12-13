@@ -121,6 +121,7 @@ export interface ProcessProgress {
 
 export interface Process {
   id: EntityId;
+  planKey: string;
   workspaceId: EntityId;
   executionRunId: EntityId;
   briefId: EntityId;
