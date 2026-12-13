@@ -7,6 +7,7 @@ import "./workspace.css";
 import { AudioPlaybackController } from "./audio-playback";
 import { KokoroSpeechProvider } from "./tts/kokoro";
 import { VoiceInputController } from "./voice-input";
+import { SirVibes, type SirVibesMood } from "./sir-vibes";
 
 type CanvasApi = {
   getSceneElements: () => any[];
@@ -379,12 +380,19 @@ function App() {
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("Microphone off");
   const [voiceInterim, setVoiceInterim] = useState("");
+  const [sirMood, setSirMood] = useState<SirVibesMood>("idle");
+  const [sirMouthLevel, setSirMouthLevel] = useState(0);
+  const [sirPosition, setSirPosition] = useState<{ x: number; y: number } | null>(null);
+  const [sirGaze, setSirGaze] = useState({ x: 0, y: 0 });
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("Saved locally");
   const [notice, setNotice] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const apiRef = useRef<CanvasApi | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const voiceActiveRef = useRef(false);
+  const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const persistTimer = useRef<number | null>(null);
   const lastSceneRef = useRef<any>(null);
@@ -471,10 +479,24 @@ function App() {
   }, [backgroundMode]);
 
   useEffect(() => {
+    let lastMouthUpdate = 0;
     const playback = new AudioPlaybackController(
-      () => undefined,
-      () => voiceControllerRef.current?.setPlaybackActive(true),
-      () => voiceControllerRef.current?.setPlaybackActive(false)
+      (level) => {
+        const now = performance.now();
+        if (now - lastMouthUpdate >= 72 || level === 0) {
+          lastMouthUpdate = now;
+          setSirMouthLevel(level);
+        }
+      },
+      () => {
+        setSirMood("speaking");
+        voiceControllerRef.current?.setPlaybackActive(true);
+      },
+      () => {
+        setSirMouthLevel(0);
+        setSirMood(voiceActiveRef.current ? "listening" : "idle");
+        voiceControllerRef.current?.setPlaybackActive(false);
+      }
     );
     const tts = new KokoroSpeechProvider(playback);
     const voice = new VoiceInputController({
@@ -483,9 +505,13 @@ function App() {
       onActivity: (active) => {
         if (active) setVoiceStatus("Listening…");
         else setVoiceStatus("Listening for your next message");
+        if (voiceActiveRef.current && !busyRef.current) setSirMood(active ? "listening" : "idle");
       },
-      onStatus: setVoiceStatus,
-      onError: setNotice
+      onStatus: (message) => setVoiceStatus(message),
+      onError: (message) => {
+        setNotice(message);
+        setSirMood("confused");
+      }
     });
     playbackRef.current = playback;
     ttsRef.current = tts;
@@ -548,6 +574,63 @@ function App() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [activeSession?.messages, panel]);
+
+  // Sir Vibes follows the active semantic node, staying beside its card.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const placeBesideActiveNode = () => {
+      const width = stage.clientWidth;
+      const height = stage.clientHeight;
+      const zoom = viewTransform.zoom || 1;
+      if (!activeSession || activeSession.hidden) {
+        setSirPosition({ x: 22, y: Math.max(18, height - 210) });
+        return;
+      }
+
+      const nodeLeft = (activeSession.x + viewTransform.scrollX) * zoom;
+      const nodeTop = (activeSession.y + viewTransform.scrollY) * zoom;
+      const nodeWidth = 232 * zoom;
+      const avatarWidth = 158;
+      const avatarHeight = 220;
+      const rightSpace = width - (nodeLeft + nodeWidth);
+      const preferredX = rightSpace >= avatarWidth + 18
+        ? nodeLeft + nodeWidth + 14
+        : nodeLeft - avatarWidth - 14;
+      const x = Math.max(8, Math.min(Math.max(8, width - avatarWidth - 8), preferredX));
+      const y = Math.max(8, Math.min(Math.max(8, height - avatarHeight - 8), nodeTop + 6));
+      setSirPosition((current) =>
+        current && Math.abs(current.x - x) < 2 && Math.abs(current.y - y) < 2
+          ? current
+          : { x, y }
+      );
+
+      const targetX = (activeSession.x + viewTransform.scrollX + 116) * zoom;
+      const targetY = (activeSession.y + viewTransform.scrollY + 70) * zoom;
+      setSirGaze({
+        x: Math.max(-1, Math.min(1, (targetX - (x + 79)) / 150)),
+        y: Math.max(-1, Math.min(1, (targetY - (y + 92)) / 140))
+      });
+    };
+
+    placeBesideActiveNode();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(placeBesideActiveNode) : null;
+    observer?.observe(stage);
+    window.addEventListener("resize", placeBesideActiveNode);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", placeBesideActiveNode);
+    };
+  }, [
+    activeId,
+    activeSession?.x,
+    activeSession?.y,
+    activeSession?.hidden,
+    viewTransform.scrollX,
+    viewTransform.scrollY,
+    viewTransform.zoom
+  ]);
 
   async function refreshModels() {
     setLoadingModels(true);
@@ -660,6 +743,9 @@ function App() {
     if (!fromVoice) setDraft("");
     if (!fromVoice && workspaceMode === "chat") setPanel("assistant");
     setBusy(true);
+    busyRef.current = true;
+    setSirMood("thinking");
+    setSirMouthLevel(0);
     setNotice("");
     const controller = new AbortController();
     abortRef.current = controller;
@@ -768,11 +854,12 @@ function App() {
       updateSession(currentId, (session) => ({ ...session, history, updatedAt: Date.now() }));
       setNotice("");
 
-      if (fromVoice && voiceActive && spokenReply.trim()) {
+      if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
         try {
           const tts = ttsRef.current;
           const playback = playbackRef.current;
           if (tts && playback) {
+            setSirMood("speaking");
             const turn = await tts.openTurn();
             turn.pushText(spokenReply);
             await turn.finish();
@@ -781,15 +868,25 @@ function App() {
         } catch (error) {
           setVoiceStatus("Voice reply unavailable");
           setNotice(error instanceof Error ? error.message : "Speech output failed.");
+          setSirMood("confused");
         }
+      } else if (spokenReply.trim()) {
+        setSirMood("happy");
       }
     } catch (error) {
       if (!controller.signal.aborted) {
         setNotice(error instanceof Error ? error.message : "Something went wrong.");
+        setSirMood("confused");
       }
     } finally {
       setBusy(false);
+      busyRef.current = false;
       abortRef.current = null;
+      setSirMood((current) =>
+        current === "thinking" || current === "speaking"
+          ? (voiceActiveRef.current ? "listening" : "idle")
+          : current
+      );
     }
   }
 
@@ -800,11 +897,10 @@ function App() {
   }
 
   async function startVoice() {
-    if (voiceActive) return;
+    if (voiceActiveRef.current) return;
     const voice = voiceControllerRef.current;
     const playback = playbackRef.current;
-    const tts = ttsRef.current;
-    if (!voice || !playback || !tts) {
+    if (!voice || !playback) {
       setNotice("Voice services are still starting. Try again.");
       return;
     }
@@ -812,25 +908,30 @@ function App() {
       await playback.unlock();
       setVoiceStatus("Requesting microphone permission…");
       setVoiceInterim("");
+      voiceActiveRef.current = true;
       setVoiceActive(true);
-      void tts.load((message) => setVoiceStatus(message)).catch((error) => {
-        setNotice(error instanceof Error ? error.message : "Could not load speech output.");
-      });
+      setSirMood("listening");
+      // Load Kokoro only when an actual reply needs speech output.
       await voice.start("browser", false);
       setVoiceStatus("Listening · speak naturally");
     } catch (error) {
+      voiceActiveRef.current = false;
       setVoiceActive(false);
+      setSirMood("confused");
       setVoiceStatus("Microphone unavailable");
       setNotice(error instanceof Error ? error.message : "Could not start the microphone.");
     }
   }
 
   async function stopVoice() {
+    voiceActiveRef.current = false;
     setVoiceActive(false);
     setVoiceInterim("");
     await voiceControllerRef.current?.stop();
     ttsRef.current?.cancel();
     playbackRef.current?.stop();
+    setSirMouthLevel(0);
+    setSirMood("idle");
     setVoiceStatus("Microphone off");
   }
 
@@ -848,7 +949,7 @@ function App() {
   }
 
   voicePromptRef.current = (text: string) => {
-    if (workspaceMode === "voice") void processPrompt(text, true);
+    if (voiceActiveRef.current) void processPrompt(text, true);
   };
 
   function stopGeneration() {
@@ -933,6 +1034,55 @@ function App() {
   const zoom = viewTransform.zoom || 1;
   const visibleNodes = sessions.filter((node) => !node.hidden);
   const nodeScreenPoint = (node: Session) => ({ x: (node.x + viewTransform.scrollX + 116) * zoom, y: (node.y + viewTransform.scrollY + 70) * zoom });
+  const latestAssistantText = [...(activeSession?.messages || [])]
+    .reverse()
+    .find((message) => message.role === "assistant" && message.content !== "…" && message.content.trim())?.content || "";
+  const sirLine = voiceInterim || (
+    busy
+      ? "Give me a moment. I'm working on it."
+      : latestAssistantText
+        ? latestAssistantText.slice(0, 112)
+        : voiceActive
+          ? voiceStatus
+          : "Tap Talk and tell me what you want to create."
+  );
+
+  function moveSirVibes(next: { x: number; y: number }) {
+    const stage = stageRef.current;
+    if (!stage) return;
+    setSirPosition({
+      x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 150), next.x)),
+      y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 205), next.y))
+    });
+  }
+
+  function handleStagePointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    if (!sirPosition) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const pointerX = event.clientX - bounds.left;
+    const pointerY = event.clientY - bounds.top;
+    const nextX = Math.max(-1, Math.min(1, (pointerX - (sirPosition.x + 79)) / 135));
+    const nextY = Math.max(-1, Math.min(1, (pointerY - (sirPosition.y + 92)) / 130));
+    setSirGaze((current) =>
+      Math.abs(current.x - nextX) < .035 && Math.abs(current.y - nextY) < .035
+        ? current
+        : { x: nextX, y: nextY }
+    );
+  }
+
+  function handleStagePointerLeave() {
+    if (!activeSession || !sirPosition) return;
+    const target = nodeScreenPoint(activeSession);
+    setSirGaze({
+      x: Math.max(-1, Math.min(1, (target.x - (sirPosition.x + 79)) / 150)),
+      y: Math.max(-1, Math.min(1, (target.y - (sirPosition.y + 92)) / 140))
+    });
+  }
+
+  function toggleSirVoice() {
+    if (voiceActiveRef.current) void stopVoice();
+    else void startVoice();
+  }
 
   return (
     <main className="workspace-shell">
@@ -1091,7 +1241,12 @@ function App() {
       </header>
 
       <section className="work-area">
-        <div className={"board-stage background-" + backgroundMode}>
+        <div
+          ref={stageRef}
+          className={"board-stage background-" + backgroundMode}
+          onPointerMove={handleStagePointerMove}
+          onPointerLeave={handleStagePointerLeave}
+        >
           <div className="board-canvas">
             <ExcalidrawCanvas
               excalidrawAPI={onCanvasReady}
@@ -1152,6 +1307,18 @@ function App() {
               </div>
             </article>)}
           </div>
+
+          <SirVibes
+            mood={sirMood}
+            line={sirLine}
+            voiceActive={voiceActive}
+            voiceLevel={sirMouthLevel}
+            gaze={sirGaze}
+            position={sirPosition || { x: 20, y: 180 }}
+            onMove={moveSirVibes}
+            onTalkToggle={toggleSirVoice}
+          />
+
           <div className="board-context">
             <span className="context-dot"/>
             <span>ONE CONTINUOUS WORKSPACE</span>
