@@ -1,28 +1,31 @@
 # eSirVibe — Visual Learning Workspace
 
-eSirVibe opens directly into an infinite whiteboard with Sir Vibe, the animated flame-head companion. The board is the product surface: draw, explain, brainstorm, organise ideas and build learning maps without setting up any accounts or API keys first.
+eSirVibe opens directly into one infinite whiteboard with Sir Vibe, an animated flame-head learning companion. Talk or chat with the companion, explore an idea, and use the canvas to make the explanation visible. No account, API key or provider configuration is required to open the app.
 
 ## What works immediately
 
-- **Infinite whiteboard:** Excalidraw with drawing tools, grid/dots/blank backgrounds and one continuous canvas.
-- **Sir Vibe:** animated flame-head character with expressive eyes, mouth movement, gaze tracking, drag positioning and Talk control.
-- **Local demo agent:** works without API credentials. It can create example flowcharts for machine learning, voice assistants, maths, photosynthesis and project planning so the whiteboard can be explored immediately.
-- **Workspace nodes:** chat, project and learning nodes share the same board while keeping their own conversations and context.
-- **Local autosave:** board, nodes, conversations and preferences are saved in this browser using the existing TalkToMe storage keys.
-- **MediaPipe presence detection:** the Presence button loads MediaPipe Tasks Vision face detection only after the user enables the camera. No camera starts automatically.
-- **MediaPipe speech output:** Kokoro TTS uses MediaPipe Tasks Audio and loads on demand when Sir Vibe speaks. It downloads a large local model on first use; browser speech synthesis is the fallback if Kokoro cannot load.
-- **Browser speech input:** voice recognition is opt-in and uses the browser's speech recognition support when available.
+- **One continuous whiteboard:** Excalidraw drawing tools, grid/dot/blank backgrounds and a single shared canvas.
+- **Sir Vibe:** three animated flame locks, centered eyes that track the pointer in every direction, mouth movement, drag positioning and a Talk control.
+- **Floating Chat:** Chat mode opens a movable conversation card over the canvas. Its conversation is saved with the active drawing.
+- **Saved drawings:** create a fresh canvas, give it a title and Save it to the Drawings library. Open a saved drawing later, continue editing it (changes are autosaved), or delete it from the library.
+- **Local demo agent:** works without API credentials. It can sketch general concept maps and common visual examples, and it can show working for simple one-variable linear equations.
+- **Local persistence:** the active workspace and saved drawings are stored in this browser. Saved drawings include their canvas and conversation history.
+- **MediaPipe presence detection:** the Presence button loads face detection only after the user enables the camera. No camera starts automatically.
+- **Speech output:** Kokoro TTS loads on demand when Sir Vibe speaks. It downloads a large local model on first use; browser speech synthesis is the fallback if Kokoro cannot load.
+- **Speech input:** voice recognition is opt-in and uses browser speech recognition support when available.
 
 ## AI provider is optional
 
-The workspace, whiteboard and local demo agent do **not** require an OpenRouter key. The optional live model provider adds open-ended chat, reasoning and AI-generated board tool calls.
+The whiteboard, drawings library, companion and local demo do **not** require an OpenRouter key. The optional live model provider adds open-ended reasoning and tool-based drawing across a much wider range of subjects. Its system instructions emphasize worked maths, verification, clear labels and using the canvas when a visual explanation improves understanding.
 
 To enable it later, set these server-side variables:
 
     OPENROUTER_API_KEY=
     OPENROUTER_MODEL=openai/gpt-4o-mini
 
-Never prefix the key with `VITE_` or expose it in browser code. Without the key, the app stays in local demo mode instead of showing a setup blocker.
+Never prefix the key with `VITE_` or expose it in browser code. Without the key, the app stays in local demo mode rather than showing a setup blocker.
+
+The built-in no-key maths solver is intentionally limited to simple linear equations. More advanced algebra, calculus, geometry and subject-specific explanations use the optional reasoning model.
 
 Hosted speech-to-text is also optional. Browser speech recognition works without STT API credentials.
 
@@ -42,26 +45,15 @@ For production-style local serving:
 
 ## MediaPipe components
 
-- `@mediapipe/tasks-vision` loads the BlazeFace short-range face detector when Presence is enabled. Detection runs twice per second in the browser. Camera access is opt-in and no video is uploaded or stored by this feature.
-- `@mediapipe/tasks-audio` powers local Kokoro text-to-speech. The model is not downloaded on app startup; it loads only when a voice reply is requested. The initial download is approximately 295 MB. If the model or browser delegate is unavailable, Kokoro falls back to the operating-system/browser voice.
+- `@mediapipe/tasks-vision` loads the face detector when Presence is enabled. Detection runs locally in the browser. Camera access is opt-in and no video is uploaded or stored by this feature.
+- `@mediapipe/tasks-audio` powers local Kokoro text-to-speech. The model is not downloaded on app startup; it loads only when a voice reply is requested. The initial download is approximately 295 MB. If the model or browser delegate is unavailable, Kokoro falls back to browser voice.
 
-The MediaPipe model files are downloaded from their published model hosting locations when those optional features are first used.
+## Persistence
 
-## Firebase and persistence
+Drawings and the active workspace are stored in browser local storage. Supabase is not used. Firebase Authentication and Firestore are not required for the current preview; they can be added later as an optional account and cloud-sync layer without blocking the whiteboard.
 
-The immediate preview uses browser-local persistence so the application can be opened and demonstrated without authentication configuration. Supabase is not used. Firebase Authentication and Firestore can be enabled as the account and cloud-sync layer later without making the whiteboard dependent on Firebase configuration.
+The current storage key is:
 
-## Optional OpenRouter deployment configuration
+- `esirvibe.workspace.drawings.v1`
 
-Set `OPENROUTER_API_KEY` in Vercel's server environment when you are ready for the live AI provider. The preview does not need this value to display and use the whiteboard's local demo mode.
-
-## Existing workspace compatibility
-
-The existing TalkToMe storage keys are intentionally retained:
-
-- `talktome.workspace.sessions.v1`
-- `talktome.workspace.graph.v1`
-- `talktome.workspace.model.v1`
-- `talktome.workspace.background.v1`
-
-Previously saved local workspaces are loaded and migrated into the shared canvas where possible.
+The previous TalkToMe canvas key is still read as a board-only import so existing canvas content can be recovered, but semantic nodes and their graph UI are no longer part of the workspace.
