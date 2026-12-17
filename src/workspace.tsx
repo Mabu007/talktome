@@ -518,7 +518,9 @@ function App() {
       type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
       text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
     }))
-  }), [workspace.title, workspace.board.elements, workspace.messages]);  useEffect(() => {
+  }), [workspace.title, workspace.board.elements, workspace.messages]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
     } catch {
@@ -692,7 +694,7 @@ function App() {
         pendingToolRef.current = null;
       }
     }
-  }, [workspace.activeDrawingId, backgroundMode]);
+  }, [workspace.activeDrawingId, workspace.board, backgroundMode]);
 
   const onCanvasChange = useCallback((elements: any[], appState: any, files: Record<string, any>) => {
     const nextTool = String(appState.activeTool?.type || "selection");
@@ -1000,7 +1002,38 @@ function App() {
     setNotice("Stopped.");
   }
 
+  function flushCurrentDrawing() {
+    if (persistTimer.current) {
+      window.clearTimeout(persistTimer.current);
+      persistTimer.current = null;
+    }
+    const api = apiRef.current;
+    if (!api) return;
+    const liveBoard: BoardState = {
+      elements: api.getSceneElements(),
+      appState: {
+        ...workspace.board.appState,
+        viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
+      },
+      files: api.getFiles()
+    };
+    const updatedAt = Date.now();
+    const currentId = workspace.activeDrawingId;
+    lastCanvasChangeRef.current = JSON.stringify(liveBoard);
+    setWorkspace((previous) => {
+      const next = { ...previous, board: liveBoard, updatedAt };
+      if (!currentId || previous.activeDrawingId !== currentId) return next;
+      return {
+        ...next,
+        drawings: previous.drawings.map((drawing) => drawing.id === currentId
+          ? { ...drawing, board: liveBoard, messages: previous.messages, history: previous.history, updatedAt }
+          : drawing)
+      };
+    });
+  }
+
   function newDrawing() {
+    flushCurrentDrawing();
     if (busy) stopGeneration();
     const fresh = createEmptyWorkspace();
     setWorkspace((previous) => ({ ...fresh, drawings: previous.drawings }));
@@ -1035,6 +1068,7 @@ function App() {
   }
 
   function openDrawing(id: string) {
+    if (id !== workspace.activeDrawingId) flushCurrentDrawing();
     const drawing = workspace.drawings.find((item) => item.id === id);
     if (!drawing) return;
     setWorkspace((previous) => ({
@@ -1050,6 +1084,7 @@ function App() {
 
   function deleteDrawing(id: string) {
     if (!window.confirm("Delete this saved drawing? This cannot be undone.")) return;
+    if (id === workspace.activeDrawingId) flushCurrentDrawing();
     setWorkspace((previous) => {
       const drawings = previous.drawings.filter((drawing) => drawing.id !== id);
       if (previous.activeDrawingId !== id) return { ...previous, drawings };
