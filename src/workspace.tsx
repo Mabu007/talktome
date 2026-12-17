@@ -521,13 +521,8 @@ async function streamCompletion(
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
-  const [models, setModels] = useState<OpenRouterModel[]>([]);
-  const [selectedModel, setSelectedModel] = useState(readModelPreference);
-  const [providerConfigured, setProviderConfigured] = useState(false);
-  const [defaultModel, setDefaultModel] = useState("");
+  const [llmConfigured, setLlmConfigured] = useState(false);
   const [sttConfigured, setSttConfigured] = useState(false);
-  const [llmTestStatus, setLlmTestStatus] = useState("");
-  const [testingLlm, setTestingLlm] = useState(false);
   const [panel, setPanel] = useState<"assistant" | null>(null);
   const [draft, setDraft] = useState("");
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("voice");
@@ -548,8 +543,6 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("Saved locally");
   const [notice, setNotice] = useState("");
-  const [loadingModels, setLoadingModels] = useState(false);
-  const [modelSearch, setModelSearch] = useState("");
   const [drawingsOpen, setDrawingsOpen] = useState(false);
   const [renamingDrawingId, setRenamingDrawingId] = useState<string | null>(null);
   const [renameDrawingTitle, setRenameDrawingTitle] = useState("");
@@ -562,8 +555,15 @@ function App() {
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const persistTimer = useRef<number | null>(null);
+  const workspacePersistTimer = useRef<number | null>(null);
+  const workspaceRef = useRef(workspace);
+  const lastPersistedWorkspaceRef = useRef("");
   const lastCanvasChangeRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const phononRef = useRef<PhononTtsEngine | null>(null);
+  const phononLoadingRef = useRef<Promise<PhononTtsEngine> | null>(null);
+  const speechAbortRef = useRef<AbortController | null>(null);
+  const speechContextRef = useRef<AudioContext | null>(null);
   const sirManuallyMovedRef = useRef(false);
   const chatDragRef = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
@@ -572,47 +572,93 @@ function App() {
   const voiceControllerRef = useRef<VoiceInputController | null>(null);
   const voiceQueueRef = useRef<string[]>([]);
   const voicePromptRef = useRef<(text: string) => void>(() => undefined);
+  workspaceRef.current = workspace;
   const currentDrawingId = workspace.activeDrawingId;
   const updateCurrent = useCallback((updater: (current: WorkspaceData) => WorkspaceData) => {
     setWorkspace((previous) => {
-      const next = updater(previous);
+      let next = updater(previous);
+      const chatChanged = next.activeChatId !== previous.activeChatId ||
+        next.messages !== previous.messages || next.history !== previous.history;
+      const activeChat = next.chats.find((chat) => chat.id === next.activeChatId);
+      if (activeChat && chatChanged) {
+        const firstPrompt = next.messages.find((message) => message.role === "user")?.content || "";
+        const title = activeChat.title === "New chat" && firstPrompt.trim()
+          ? firstPrompt.trim().replace(/\s+/g, " ").slice(0, 42)
+          : activeChat.title;
+        const chatUpdatedAt = Date.now();
+        next = {
+          ...next,
+          chats: next.chats.map((chat) => chat.id === activeChat.id
+            ? { ...chat, title, messages: next.messages, history: next.history, updatedAt: chatUpdatedAt }
+            : chat)
+        };
+      }
       if (!next.activeDrawingId) return next;
       const updatedAt = Date.now();
-      const saved: DrawingDocument = { id: next.activeDrawingId, title: next.title, createdAt: next.createdAt,
-        updatedAt, board: next.board, messages: next.messages, history: next.history };
-      return { ...next, updatedAt,
-        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId ? saved : drawing) };
+      const saved: DrawingDocument = {
+        id: next.activeDrawingId, title: next.title, createdAt: next.createdAt, updatedAt,
+        board: next.board, messages: next.messages, history: next.history,
+        chats: next.chats, activeChatId: next.activeChatId
+      };
+      return {
+        ...next, updatedAt,
+        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId ? saved : drawing)
+      };
     });
   }, []);
 
   const workspaceContext = useMemo(() => JSON.stringify({
-    description: "One continuous visual learning canvas. The current drawing and its conversation are the only workspace context.",
+    description: "The active conversation and current whiteboard. Use recent conversation and visible board content only when relevant.",
     drawingTitle: workspace.title,
+    activeChatTitle: workspace.chats.find((chat) => chat.id === workspace.activeChatId)?.title || "New chat",
     elementCount: workspace.board.elements.length,
     recentConversation: workspace.messages.slice(-8).map((message) => ({ role: message.role, excerpt: message.content.slice(0, 280) })),
     visibleBoardContent: workspace.board.elements.slice(0, 80).map((element: any) => ({
       type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
       text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
     }))
-  }), [workspace.title, workspace.board.elements, workspace.messages]);
+  }), [workspace.title, workspace.chats, workspace.activeChatId, workspace.board.elements, workspace.messages]);
 
-  useEffect(() => {
+  const persistWorkspaceNow = useCallback((snapshot: WorkspaceData) => {
     try {
-      localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
-      // A pending canvas debounce means there are still newer edits to persist.
-      if (persistTimer.current === null) setStatus("Saved locally");
+      const serialized = JSON.stringify(snapshot);
+      if (serialized === lastPersistedWorkspaceRef.current) return;
+      localStorage.setItem(WORKSPACE_KEY, serialized);
+      lastPersistedWorkspaceRef.current = serialized;
+      setStatus("Saved locally");
     } catch {
       setStatus("Storage full");
     }
-  }, [workspace]);
+  }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(MODEL_KEY, selectedModel);
-    } catch {
-      // Preferences are optional when storage is disabled.
-    }
-  }, [selectedModel]);
+    if (workspacePersistTimer.current !== null) window.clearTimeout(workspacePersistTimer.current);
+    const timer = window.setTimeout(() => {
+      workspacePersistTimer.current = null;
+      persistWorkspaceNow(workspace);
+    }, 900);
+    workspacePersistTimer.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (workspacePersistTimer.current === timer) workspacePersistTimer.current = null;
+    };
+  }, [workspace, persistWorkspaceNow]);
+
+  useEffect(() => {
+    const flushWorkspace = () => {
+      if (workspacePersistTimer.current !== null) window.clearTimeout(workspacePersistTimer.current);
+      workspacePersistTimer.current = null;
+      try {
+        const serialized = JSON.stringify(workspaceRef.current);
+        if (serialized !== lastPersistedWorkspaceRef.current) {
+          localStorage.setItem(WORKSPACE_KEY, serialized);
+          lastPersistedWorkspaceRef.current = serialized;
+        }
+      } catch { /* Keep the last successful local snapshot. */ }
+    };
+    window.addEventListener("pagehide", flushWorkspace);
+    return () => window.removeEventListener("pagehide", flushWorkspace);
+  }, []);
 
   useEffect(() => {
     try {
@@ -643,7 +689,10 @@ function App() {
     voiceControllerRef.current = voice;
     return () => {
       void voice.stop();
+      speechAbortRef.current?.abort();
       window.speechSynthesis?.cancel();
+      if (speechContextRef.current && speechContextRef.current.state !== "closed") void speechContextRef.current.close();
+      phononRef.current?.dispose();
       voiceControllerRef.current = null;
     };
   }, []);
@@ -679,15 +728,11 @@ function App() {
       .then((response) => response.json())
       .then((data) => {
         if (cancelled) return;
-        const configured = Boolean(data.llmConfigured);
-        const preferredModel = typeof data.model === "string" ? data.model : "";
-        setProviderConfigured(configured);
-        setDefaultModel(preferredModel);
+        setLlmConfigured(Boolean(data.llmConfigured));
         setSttConfigured(Boolean(data.sttConfigured));
-        if (configured) void refreshModels(preferredModel);
       })
       .catch(() => {
-        if (!cancelled) setProviderConfigured(false);
+        if (!cancelled) setLlmConfigured(false);
       });
     return () => { cancelled = true; };
   }, []);
