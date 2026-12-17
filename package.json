@@ -4,14 +4,14 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": "22.x"
+    "node": ">=20.11.0"
   },
   "scripts": {
     "dev": "concurrently -k \"tsx watch server/index.ts\" \"vite\"",
-    "build": "npm test && tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build",
     "start": "tsx server/index.ts",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test tests/phrase-buffer.test.ts tests/nodes-graph.test.ts tests/nodes-runtime-client.test.ts tests/domain-lifecycle.test.ts tests/process-orchestrator.test.ts tests/assistant-brief.test.ts"
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.0",
@@ -19,11 +19,7 @@
     "@mediapipe/tasks-vision": "1.2.3",
     "dotenv": "^16.4.7",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "e2b": "^2.67.1",
-    "@browserbasehq/sdk": "^2.31.0",
-    "playwright-core": "^1.65.1",
-    "@supabase/supabase-js": "2.120.0"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",

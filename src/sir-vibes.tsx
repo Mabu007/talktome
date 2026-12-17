@@ -7,7 +7,6 @@ export interface SirVibesPosition { x: number; y: number; }
 
 interface SirVibesProps {
   mood: SirVibesMood;
-  line: string;
   voiceActive: boolean;
   voiceLevel: number;
   gaze: { x: number; y: number };
@@ -19,7 +18,7 @@ interface SirVibesProps {
 type FlameDirection = "still" | "left" | "right";
 
 export function SirVibes({
-  mood, line, voiceActive, voiceLevel, gaze, position, onMove, onTalkToggle
+  mood, voiceActive, voiceLevel, gaze, position, onMove, onTalkToggle
 }: SirVibesProps) {
   const [dragging, setDragging] = useState(false);
   const [direction, setDirection] = useState<FlameDirection>("still");
@@ -59,8 +58,8 @@ export function SirVibes({
     setDirection("still");
   };
 
-  const gazeX = mood === "thinking" ? -.72 : mood === "confused" ? .58 : gaze.x;
-  const gazeY = mood === "thinking" ? -.62 : mood === "confused" ? .18 : gaze.y;
+  const gazeX = Math.max(-1, Math.min(1, gaze.x));
+  const gazeY = Math.max(-1, Math.min(1, gaze.y));
   const mouthOpen = mood === "speaking";
   const mouthHeight = Math.max(7, Math.min(19, 7 + voiceLevel * 12));
   const classes = [
@@ -73,11 +72,6 @@ export function SirVibes({
   return (
     <div className={classes} style={{ left: position.x + "px", top: position.y + "px" }}
       aria-label="Sir Vibes, the eSirVibe flame companion">
-      <div className="sirvibes-bubble" role="status" aria-live="polite">
-        <span className="sirvibes-bubble-label">SIR VIBES</span>
-        <span className="sirvibes-bubble-line">{line}</span>
-      </div>
-
       <button className="sirvibes-flame-drag" type="button"
         aria-label="Drag Sir Vibes around the canvas" title="Drag Sir Vibes"
         onPointerDown={beginDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
@@ -89,17 +83,23 @@ export function SirVibes({
               <stop offset=".48" stopColor="#ff3d00"/>
               <stop offset="1" stopColor="#f62908"/>
             </linearGradient>
+            <clipPath id="sirvibes-left-pupil-clip" clipPathUnits="userSpaceOnUse">
+              <ellipse cx="91" cy="174" rx="11.5" ry="18"/>
+            </clipPath>
+            <clipPath id="sirvibes-right-pupil-clip" clipPathUnits="userSpaceOnUse">
+              <ellipse cx="160" cy="174" rx="11.5" ry="18"/>
+            </clipPath>
           </defs>
 
           <g className="sirvibes-flame-shape">
             <path className="sirvibes-flame-left"
-              d="M47 171 C29 157 20 137 28 107 C34 128 48 141 66 149 C57 156 51 164 47 171 Z"
+              d="M47 164 C27 145 25 117 43 88 C44 111 59 132 81 145 C66 150 55 157 47 164 Z"
               fill="url(#sir-flame-fill)"/>
             <path className="sirvibes-flame-center"
-              d="M78 153 C49 119 54 78 88 43 C107 24 128 11 153 3 C127 39 112 69 115 99 C117 119 130 137 149 153 C125 143 100 144 78 153 Z"
+              d="M79 154 C55 124 60 82 91 48 C108 29 128 14 149 5 C130 40 119 71 121 100 C123 122 137 140 158 155 C132 145 104 145 79 154 Z"
               fill="url(#sir-flame-fill)"/>
             <path className="sirvibes-flame-right"
-              d="M119 153 C108 121 128 91 160 68 C178 55 198 45 220 39 C195 68 193 90 207 115 C218 134 230 151 230 172 C204 150 162 145 119 153 Z"
+              d="M128 155 C114 126 130 96 160 73 C179 58 199 48 219 41 C199 70 197 95 210 119 C222 141 232 158 230 177 C204 154 168 146 128 155 Z"
               fill="url(#sir-flame-fill)"/>
             <path className="sirvibes-flame-head"
               d="M28 147 C49 119 81 109 114 120 C145 107 181 120 204 146 C230 176 230 214 208 242 C185 269 149 280 110 273 C68 267 35 244 21 211 C11 187 14 165 28 147 Z"
@@ -108,19 +108,26 @@ export function SirVibes({
 
           <g className="sirvibes-face">
             <g className="sirvibes-eye sirvibes-eye-left">
-              <ellipse cx="91" cy="174" rx="31" ry="39" fill="#fff2de"/>
-              <ellipse cx={110 + gazeX * 8} cy={174 + gazeY * 6} rx="13" ry="22" fill="#050505"/>
+              <ellipse cx="91" cy="174" rx="28" ry="35" fill="#fff2de"/>
+              <g className="sirvibes-eye-pupil-track"
+                transform={`translate(${gazeX * 10} ${gazeY * 13})`} clipPath="url(#sirvibes-left-pupil-clip)">
+                <ellipse className="sirvibes-eye-pupil" cx="91" cy="174" rx="11.5" ry="18" fill="#080808"/>
+                <circle className="sirvibes-eye-highlight" cx="87" cy="168" r="3.2" fill="#fff"/>
+              </g>
             </g>
             <g className="sirvibes-eye sirvibes-eye-right">
-              <ellipse cx="160" cy="157" rx="29" ry="37" fill="#fff2de"/>
-              <ellipse cx={176 + gazeX * 7} cy={157 + gazeY * 6} rx="12" ry="20" fill="#050505"/>
+              <ellipse cx="160" cy="174" rx="28" ry="35" fill="#fff2de"/>
+              <g className="sirvibes-eye-pupil-track"
+                transform={`translate(${gazeX * 10} ${gazeY * 13})`} clipPath="url(#sirvibes-right-pupil-clip)">
+                <ellipse className="sirvibes-eye-pupil" cx="160" cy="174" rx="11.5" ry="18" fill="#080808"/>
+                <circle className="sirvibes-eye-highlight" cx="156" cy="168" r="3.2" fill="#fff"/>
+              </g>
             </g>
             <g className="sirvibes-mouth">
               <ellipse className="sirvibes-mouth-open" cx="130" cy="227" rx="21" ry={mouthHeight}
                 fill="#050505" opacity={mouthOpen ? 1 : 0}/>
-              <ellipse className="sirvibes-mouth-rest" cx="130" cy="227"
-                rx={mood === "confused" ? 18 : 24} ry={mood === "confused" ? 6 : 8}
-                fill="#050505" transform="rotate(-9 130 227)"
+              <path className="sirvibes-mouth-rest" d="M112 225 Q130 238 148 225"
+                fill="none" stroke="#302018" strokeWidth="5.5" strokeLinecap="round"
                 opacity={mouthOpen || mood === "happy" ? 0 : 1}/>
               <path className="sirvibes-mouth-smile" d="M106 222 Q130 245 154 220"
                 fill="none" stroke="#050505" strokeWidth="9" strokeLinecap="round"

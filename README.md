@@ -1,60 +1,59 @@
-# eSirVibe Workspace
+# eSirVibe — Visual Learning Workspace
 
-eSirVibe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
+eSirVibe opens directly into one infinite whiteboard with Sir Vibe, an animated flame-head learning companion. Talk or chat with the companion, explore an idea, and use the canvas to make the explanation visible. No account, API key or provider configuration is required to open the app.
 
-## Current workspace
+## What works immediately
 
-- One continuous infinite canvas shared by every node.
-- Execution nodes: Terminal (E2B isolated Linux), Browser (Browserbase remote Chromium) and App (an explicit integration registry).
-- Semantic nodes represent chats, projects and learning threads; each keeps its own conversation and model context.
-- Nodes can be hidden, restored, deleted, connected and grouped without creating separate boards or chat sessions.
-- Connected nodes show graph edges on the canvas; selecting a node switches the active assistant context.
-- Each assistant request receives a bounded graph snapshot with node titles, kinds, groups, links and recent excerpts, so the agent can reason across related threads while maintaining the selected node's conversation history.
-- Existing local workspaces are migrated into nodes on the shared board the first time the updated app opens.
-- Drawing tools live in the application header and use Excalidraw's imperative API.
-- Workspace backgrounds: grid, dots or blank white.
-- Chat and Voice interaction modes, with Voice selected by default.
-- Sir Vibes: a flame-head SVG companion with three independently animated fire tongues, blinking expressive eyes, a voice-reactive mouth, pointer gaze, active-node awareness and drag-to-move positioning. The character has no body or limbs.
-- Tap the avatar's Talk control to use the existing microphone, assistant and speech-output pipeline from either Chat or Voice mode.
-- Profile popover contains OpenRouter settings and node management.
-- OpenRouter key remains server-side; the browser stores node and board state locally.
-- Existing TalkToMe browser storage keys are intentionally retained so previously saved workspaces survive the rebrand.
-- React + TypeScript + Vite + Node.
+- **One continuous whiteboard:** Excalidraw drawing tools, grid/dot/blank backgrounds and a single shared canvas.
+- **Sir Vibe:** three animated flame locks, centered eyes that track the pointer in every direction, mouth movement, drag positioning and a Talk control.
+- **Floating Chat:** Chat mode opens a movable conversation card over the canvas. Its conversation is saved with the active drawing.
+- **Saved drawings:** create a fresh canvas, give it a title and Save it to the Drawings library. Open a saved drawing later, continue editing it (changes are autosaved), or delete it from the library.
+- **Local demo agent:** works without API credentials. It can sketch general concept maps and common visual examples, and it can show working for simple one-variable linear equations.
+- **Local persistence:** the active workspace and saved drawings are stored in this browser. Saved drawings include their canvas and conversation history.
+- **MediaPipe presence detection:** the Presence button loads face detection only after the user enables the camera. No camera starts automatically.
+- **Speech output:** Kokoro TTS loads on demand when Sir Vibe speaks. It downloads a large local model on first use; browser speech synthesis is the fallback if Kokoro cannot load.
+- **Speech input:** voice recognition is opt-in and uses browser speech recognition support when available.
+
+## AI provider is optional
+
+The whiteboard, drawings library, companion and local demo do **not** require an OpenRouter key. The optional live model provider adds open-ended reasoning and tool-based drawing across a much wider range of subjects. Its system instructions emphasize worked maths, verification, clear labels and using the canvas when a visual explanation improves understanding.
+
+To enable it later, set these server-side variables:
+
+    OPENROUTER_API_KEY=
+    Primary_Decision_Model=provider/model-id\n    LLM_Model=provider/model-id\n    OPENROUTER_MODEL=provider/model-id
+
+Never prefix the key with `VITE_` or expose it in browser code. Without the key, the app stays in local demo mode rather than showing a setup blocker.
+
+The built-in no-key maths solver is intentionally limited to simple linear equations. More advanced algebra, calculus, geometry and subject-specific explanations use the optional reasoning model.
+
+Hosted speech-to-text is also optional. Browser speech recognition works without STT API credentials.
 
 ## Run locally
 
-Requirements: Node.js 22.19 or newer.
+Requirements: Node.js 20.11 or newer.
 
-```bash
-cp .env.example .env
-# Add OPENROUTER_API_KEY and OPENROUTER_MODEL to .env
-npm install
-npm run dev
-```
+    npm install
+    npm run dev
 
-Open http://localhost:5173. For production-style local serving, run `npm run build && npm start`.
+Open http://localhost:5173. You do not need to create a `.env` file to open the whiteboard.
 
-## Semantic node model
+For production-style local serving:
 
-The board is a single shared scene. Chat, project and learning nodes retain conversation history; Terminal, Browser and App nodes additionally carry execution state, provider/session references, input/output data, permissions, activity logs and error details. Directed workspace edges model dependencies, data flow and references. The graph is saved with the existing local workspace key; remote provider sessions are referenced by ID and may expire independently of local metadata. Hide removes a node card from view; delete removes the node and graph edges while leaving drawn board content intact.
+    npm run build
+    npm start
 
-Future iterations can add typed relationships, nested/group summaries, references between nodes in model context, and agent-authored node creation.
+## MediaPipe components
 
-## Agent tools
+- `@mediapipe/tasks-vision` loads the face detector when Presence is enabled. Detection runs locally in the browser. Camera access is opt-in and no video is uploaded or stored by this feature.
+- `@mediapipe/tasks-audio` powers local Kokoro text-to-speech. The model is not downloaded on app startup; it loads only when a voice reply is requested. The initial download is approximately 295 MB. If the model or browser delegate is unavailable, Kokoro falls back to browser voice.
 
-The server publishes OpenAI-compatible tools to OpenRouter. The browser executes approved canvas operations against the active Excalidraw API. Current tools include text, shape, arrow and flowchart creation; editing/deleting selected elements; clear, zoom-to-fit, board summary and local time.
+## Persistence
 
-## Deployment and voice
+Drawings and the active workspace are stored in browser local storage. Supabase is not used. Firebase Authentication and Firestore are not required for the current preview; they can be added later as an optional account and cloud-sync layer without blocking the whiteboard.
 
-Set `OPENROUTER_API_KEY` as a server-side Vercel environment variable. Add authentication, per-user rate limits, quotas and durable storage before opening the service to untrusted users.
+The current storage key is:
 
-Voice mode is selected by default. Sir Vibes is a flame-head SVG character, not a static image: three separate flame tongues flow independently while its eyes blink and look around and its mouth changes with listening, thinking and speaking states. The character has no body or limbs. It follows the active semantic node, looks toward the user's pointer and can be dragged around the canvas. Tap its Talk control to start or stop a voice conversation; the microphone is opt-in. Speech recognition uses browser speech recognition; speech output loads Kokoro on demand with browser speech-synthesis fallback.
+- `esirvibe.workspace.drawings.v1`
 
-
-## Execution nodes
-
-The node system has serialisable records, execution state, provider session references and directed graph edges. A provider-neutral runtime client talks to the current Node server; a future Tauri 2 adapter can replace the HTTP transport without changing node records, graph operations or the provider contracts. Tauri itself is intentionally not installed in this web build.
-
-Terminal nodes create real E2B PTYs and support input, resize, output polling, bounded shell commands, pause and close. Browser nodes create observable Browserbase Chromium sessions; users can inspect the hosted live debugger while the agent navigates, clicks, fills, scrolls, inspects and screenshots. App nodes are connector-backed: GitHub currently offers read-only repository, issue and workflow inspection when GITHUB_TOKEN is set. Unsupported app connectors are never reported as connected.
-
-Execution references and the graph are stored in this browser's workspace data. Remote session state belongs to the provider and can expire; after expiry the node must be reconnected or recreated. Vercel Functions do not host long-running terminal or browser processes themselves; provider environments do. The execution access token is a shared deployment gate for this single-user prototype, not multi-tenant authentication.
+The previous TalkToMe canvas key is still read as a board-only import so existing canvas content can be recovered, but semantic nodes and their graph UI are no longer part of the workspace.

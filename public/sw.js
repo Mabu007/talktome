@@ -1,4 +1,4 @@
-const CACHE_NAME = "esirvibe-shell-v2";
+const CACHE_NAME = "esirvibe-whiteboard-shell-v4";
 const SHELL = ["/", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

@@ -1,9 +1,17 @@
 {
-  "name": "eSirVibe Vibe Computing Workspace",
+  "name": "eSirVibe Visual Learning Workspace",
   "short_name": "eSirVibe",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f7f7f5",
   "theme_color": "#f7f7f5",
-  "description": "An AI-powered workspace for thinking, building and creating through voice, chat and an infinite canvas."
+  "description": "An infinite visual learning workspace with Sir Vibe, MediaPipe voice and presence features.",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
 }

@@ -1,27 +1,14 @@
 .sirvibes-floating {
-  position: absolute; z-index: 18; width: 190px;
-  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  position: absolute; z-index: 18; width: 143px;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
   pointer-events: none; user-select: none;
   transition: left .72s cubic-bezier(.2,.8,.2,1), top .72s cubic-bezier(.2,.8,.2,1);
   filter: drop-shadow(0 8px 14px rgba(120, 35, 8, .12));
   animation: sirvibes-float 3.6s ease-in-out infinite;
 }
 .sirvibes-floating.is-dragging { transition: none; }
-.sirvibes-bubble {
-  width: 208px; max-width: min(208px, calc(100vw - 24px)); min-height: 43px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-  padding: 7px 10px; border: 1px solid rgba(246, 215, 199, .95); border-radius: 12px;
-  color: #5a4841; background: rgba(255, 250, 246, .96);
-  box-shadow: 0 5px 18px rgba(60, 35, 25, .08); text-align: center;
-  pointer-events: none; backdrop-filter: blur(9px);
-}
-.sirvibes-bubble-label { color: #f04a13; font-size: 7px; font-weight: 850; letter-spacing: .18em; }
-.sirvibes-bubble-line {
-  max-width: 100%; overflow: hidden; color: #5b4c46; font-size: 9px; font-weight: 570; line-height: 1.35;
-  text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-}
 .sirvibes-flame-drag {
-  width: 190px; height: 220px; display: grid; place-items: center; padding: 0;
+  width: 143px; height: 165px; display: grid; place-items: center; padding: 0;
   border: 0; outline-offset: 3px; background: transparent;
   pointer-events: auto; cursor: grab; touch-action: none; -webkit-tap-highlight-color: transparent;
 }
@@ -39,25 +26,31 @@
 .sirvibes-eye {
   --eye-rest: 1;
   transform-box: fill-box; transform-origin: center;
-  animation: sirvibes-blink 4.8s ease-in-out infinite;
+  animation: sirvibes-blink 5.6s cubic-bezier(.45,.05,.55,.95) infinite;
 }
-.sirvibes-eye-right { animation-delay: .09s; }
-.mood-listening .sirvibes-eye { animation-duration: 5.6s; }
+.sirvibes-eye-right { animation-delay: .11s; }
+.mood-idle .sirvibes-eye { --eye-rest: .88; }
+.mood-listening .sirvibes-eye { --eye-rest: .94; animation-duration: 5.9s; }
 .mood-thinking .sirvibes-eye-left { --eye-rest: .92; }
 .mood-thinking .sirvibes-eye-right { --eye-rest: .94; }
-.mood-happy .sirvibes-eye { --eye-rest: .72; }
+.mood-happy .sirvibes-eye { --eye-rest: .78; }
 .mood-confused .sirvibes-eye-right { rotate: 3deg; }
+.sirvibes-eye-pupil-track { transition: transform .12s ease-out; }
+.sirvibes-eye-highlight { pointer-events: none; }
 .sirvibes-mouth-open { transform-box: fill-box; transform-origin: center; }
+.sirvibes-mouth-rest { transition: opacity .16s ease; }
+.mood-idle .sirvibes-mouth-rest { stroke: #302018; stroke-width: 5.5; }
+.mood-idle .sirvibes-mouth-open { opacity: 0; }
 .mood-speaking .sirvibes-mouth-open { animation: sirvibes-mouth-talk 150ms ease-in-out infinite alternate; }
 .mood-speaking .sirvibes-mouth-rest { opacity: 0; }
 .sirvibes-talk {
-  min-width: 108px; height: 29px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  padding: 0 12px; border: 1px solid #f5c3af; border-radius: 999px; color: #fff; background: #ef4815;
-  box-shadow: 0 4px 12px rgba(174, 59, 20, .18); font-size: 8px; font-weight: 750; letter-spacing: .02em;
+  min-width: 81px; height: 22px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 0 9px; border: 1px solid #f5c3af; border-radius: 999px; color: #fff; background: #ef4815;
+  box-shadow: 0 3px 9px rgba(174, 59, 20, .18); font-size: 6px; font-weight: 750; letter-spacing: .02em;
   pointer-events: auto; cursor: pointer; transition: background .16s, transform .16s, box-shadow .16s;
 }
 .sirvibes-talk:hover { transform: translateY(-1px); background: #d83b10; box-shadow: 0 6px 15px rgba(174, 59, 20, .22); }
-.sirvibes-talk svg { width: 13px; height: 13px; }
+.sirvibes-talk svg { width: 10px; height: 10px; }
 .sirvibes-talk.is-listening {
   border-color: #b9e2d3; color: #fff; background: #2e9874;
   box-shadow: 0 0 0 4px rgba(70, 174, 134, .12);
@@ -81,8 +74,8 @@
   50% { transform: scale(1.012,.99); }
 }
 @keyframes sirvibes-blink {
-  0%,43%,47%,100% { transform: scaleY(var(--eye-rest)); }
-  45% { transform: scaleY(.055); }
+  0%,44%,48%,100% { transform: scaleY(var(--eye-rest)); }
+  46% { transform: scaleY(.045); }
 }
 @keyframes sirvibes-mouth-talk { from { transform: scaleY(.48); } to { transform: scaleY(1.3); } }
 @keyframes sirvibes-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
@@ -103,13 +96,17 @@
   to { transform: rotate(-11deg) skewX(-6deg) scaleY(.96) translateX(-2px); }
 }
 @media (max-width: 650px) {
-  .sirvibes-floating { width: 150px; }
-  .sirvibes-bubble { width: 172px; min-height: 41px; padding: 6px 8px; }
-  .sirvibes-flame-drag { width: 150px; height: 174px; }
-  .sirvibes-talk { min-width: 96px; height: 27px; }
+  .sirvibes-floating { width: 143px; }
+  .sirvibes-flame-drag { width: 143px; height: 165px; }
+  .sirvibes-talk { min-width: 81px; height: 22px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sirvibes-floating, .sirvibes-floating *, .sirvibes-floating *::before, .sirvibes-floating *::after {
     animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important;
   }
 }
+
+/* Eyes track the pointer in every direction, from a centered resting gaze. */
+.sirvibes-eye-pupil { transition: cx .12s ease-out, cy .12s ease-out; }
+.sirvibes-eye { transform-origin: center; }
+.mood-thinking .sirvibes-eye-left, .mood-thinking .sirvibes-eye-right { --eye-rest: 1; }

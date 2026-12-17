@@ -5,16 +5,10 @@ import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw"
 import "@excalidraw/excalidraw/index.css";
 import "./workspace.css";
 import { AudioPlaybackController } from "./audio-playback";
-import { KokoroSpeechProvider } from "./tts/kokoro";
+import type { KokoroSpeechProvider } from "./tts/kokoro";
 import { VoiceInputController } from "./voice-input";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
-import {
-  createExecutionRecord, makeExecutionLog,
-  type ExecutionRecord, type ExecutionState, type NodeKind, type WorkspaceEdge, type EdgeType
-} from "./nodes/types";
-import { addDirectedEdge, dependenciesForNode, hasDependencyPath, migrateLegacyEdges, removeNodeEdges, removeDirectedEdge, topologicalNodeIds } from "./nodes/graph";
-import { NodeRuntimeClient, readExecutionToken, writeExecutionToken } from "./nodes/runtime-client";
-import { ExecutionNodeInspector } from "./nodes/inspector";
+import type { CameraPresenceProvider } from "./camera";
 
 type CanvasApi = {
   getSceneElements: () => any[];
@@ -32,31 +26,22 @@ type LlmMessage = {
   tool_call_id?: string;
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 };
-type Session = {
-  id: string; title: string; kind: NodeKind; createdAt: number; updatedAt: number;
-  x: number; y: number; width: number; height: number;
-  hidden: boolean; groupId: string | null; connections: string[];
-  messages: DisplayMessage[]; history: LlmMessage[];
-  execution: ExecutionRecord;
+type BoardState = { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
+type DrawingDocument = {
+  id: string; title: string; createdAt: number; updatedAt: number;
+  board: BoardState; messages: DisplayMessage[]; history: LlmMessage[];
 };
 type WorkspaceData = {
-  id: string; activeNodeId: string; nodes: Session[]; edges: WorkspaceEdge[];
-  board: { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
+  id: string; title: string; activeDrawingId: string | null; createdAt: number; updatedAt: number;
+  drawings: DrawingDocument[]; messages: DisplayMessage[]; history: LlmMessage[]; board: BoardState;
 };
-type OpenRouterModel = {
-  id: string;
-  name: string;
-  contextLength?: number | null;
-  promptPrice?: string | null;
-  completionPrice?: string | null;
-};
+type OpenRouterModel = { id: string; name: string; contextLength?: number | null; promptPrice?: string | null; completionPrice?: string | null };
 type ToolCall = { id: string; name: string; arguments: string };
 
-const SESSION_KEY = "talktome.workspace.sessions.v1";
-const WORKSPACE_KEY = "talktome.workspace.graph.v1";
+const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
+const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
 const MODEL_KEY = "talktome.workspace.model.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
-
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
 
@@ -64,71 +49,37 @@ function readBackgroundPreference(): BackgroundMode {
   try {
     const saved = localStorage.getItem(BACKGROUND_KEY);
     return saved === "grid" || saved === "blank" || saved === "dots" ? saved : "grid";
-  } catch {
-    return "grid";
-  }
+  } catch { return "grid"; }
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
-function isNodeKind(value: unknown): value is NodeKind {
-  return ["chat", "project", "learning", "terminal", "browser", "app"].includes(String(value));
-}
-function makeSession(title = "New chat", kind: NodeKind = "chat", x = 160, y = 160): Session {
+function createEmptyWorkspace(title = "Untitled drawing"): WorkspaceData {
   const now = Date.now();
-  return {
-    id: crypto.randomUUID(), title, kind, createdAt: now, updatedAt: now,
-    x, y, width: kind === "terminal" || kind === "browser" ? 270 : 232, height: 150,
-    hidden: false, groupId: null, connections: [], messages: [], history: [],
-    execution: createExecutionRecord(kind)
-  };
+  return { id: crypto.randomUUID(), title, activeDrawingId: null, createdAt: now, updatedAt: now,
+    drawings: [], messages: [], history: [], board: { elements: [], appState: {}, files: {} } };
 }
 function loadWorkspace(): WorkspaceData {
   try {
-    const saved = JSON.parse(localStorage.getItem(WORKSPACE_KEY) || "null");
-    if (saved && Array.isArray(saved.nodes) && saved.board) {
-      const nodes: Session[] = saved.nodes.map((item: Partial<Session>, index: number) => {
-        const kind: NodeKind = isNodeKind(item.kind) ? item.kind : "chat";
-        const base = makeSession(item.title || `Node ${index + 1}`, kind);
+    const raw = localStorage.getItem(WORKSPACE_KEY) || localStorage.getItem(LEGACY_WORKSPACE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && saved.board) {
+        const base = createEmptyWorkspace(typeof saved.title === "string" ? saved.title : "Untitled drawing");
         return {
-          ...base, ...item, kind,
-          createdAt: Number(item.createdAt) || Number(item.updatedAt) || base.createdAt,
-          width: Number(item.width) || base.width, height: Number(item.height) || base.height,
-          x: Number.isFinite(item.x) ? Number(item.x) : 160 + (index % 3) * 340,
-          y: Number.isFinite(item.y) ? Number(item.y) : 150 + Math.floor(index / 3) * 230,
-          hidden: Boolean(item.hidden), groupId: typeof item.groupId === "string" ? item.groupId : null,
-          connections: Array.isArray(item.connections) ? item.connections : [],
-          messages: Array.isArray(item.messages) ? item.messages : [],
-          history: Array.isArray(item.history) ? item.history : [],
-          execution: item.execution && typeof item.execution === "object" ? item.execution : createExecutionRecord(kind)
-        } as Session;
-      });
-      const first = nodes[0] || makeSession("Start here");
-      return {
-        id: saved.id || crypto.randomUUID(),
-        activeNodeId: nodes.some((node) => node.id === saved.activeNodeId) ? saved.activeNodeId : first.id,
-        nodes: nodes.length ? nodes : [first],
-        edges: Array.isArray(saved.edges) ? saved.edges : migrateLegacyEdges(nodes),
-        board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [], appState: saved.board.appState || {}, files: saved.board.files || {} }
-      };
+          ...base, id: typeof saved.id === "string" ? saved.id : base.id,
+          title: typeof saved.title === "string" ? saved.title : base.title,
+          activeDrawingId: typeof saved.activeDrawingId === "string" ? saved.activeDrawingId : null,
+          createdAt: Number(saved.createdAt) || base.createdAt, updatedAt: Number(saved.updatedAt) || base.updatedAt,
+          drawings: Array.isArray(saved.drawings) ? saved.drawings.filter((item: any) => item && typeof item.id === "string" && item.board) : [],
+          messages: Array.isArray(saved.messages) ? saved.messages : [],
+          history: Array.isArray(saved.history) ? saved.history : [],
+          board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [],
+            appState: saved.board.appState || {}, files: saved.board.files || {} }
+        };
+      }
     }
-    const legacy = JSON.parse(localStorage.getItem(SESSION_KEY) || "[]");
-    if (Array.isArray(legacy) && legacy.length) {
-      const nodes = legacy.map((item: any, index: number) => {
-        const title = item.title && !String(item.title).startsWith("Untitled") ? item.title : (index ? `Conversation ${index + 1}` : "Start here");
-        const node = makeSession(title, "chat", 150 + (index % 3) * 360, 150 + Math.floor(index / 3) * 250);
-        node.id = item.id || node.id; node.updatedAt = Number(item.updatedAt) || Date.now();
-        node.messages = Array.isArray(item.messages) ? item.messages : []; node.history = Array.isArray(item.history) ? item.history : [];
-        return node;
-      });
-      const elements = legacy.flatMap((item: any, index: number) => (item.elements || []).map((element: any) => ({
-        ...element, x: (Number(element.x) || 0) + (index % 3) * 900, y: (Number(element.y) || 0) + Math.floor(index / 3) * 700
-      })));
-      const files = Object.assign({}, ...legacy.map((item: any) => item.files || {}));
-      return { id: crypto.randomUUID(), activeNodeId: nodes[0].id, nodes, edges: [], board: { elements, appState: legacy[0]?.appState || {}, files } };
-    }
-  } catch { /* recover with an empty workspace */ }
-  const node = makeSession("Start here", "chat", 180, 160);
-  return { id: crypto.randomUUID(), activeNodeId: node.id, nodes: [node], edges: [], board: { elements: [], appState: {}, files: {} } };
+  } catch { /* Recover with a clean drawing. */ }
+  return createEmptyWorkspace();
 }
 
 function readModelPreference(): string {
@@ -165,15 +116,13 @@ function Icon({ name }: { name: string }) {
     hand: <><path d="M8 11V5a1.5 1.5 0 0 1 3 0v5-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v6-2a1.5 1.5 0 0 1 3 0v5c0 4-2.5 7-6.5 7h-1c-2 0-3.5-.8-4.8-2.4L5 16.5a1.8 1.8 0 0 1 2.7-2.4L9 15"/></>,
     eraser: <><path d="m7 18-3-3a2 2 0 0 1 0-2.8l8.2-8.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L12 20H8l-1-2Z"/><path d="m10 8 7 7"/></>,
     mic: <><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8"/></>,
+    camera: <><rect x="3" y="7" width="18" height="13" rx="2"/><path d="m8 7 1.5-3h5L16 7"/><circle cx="12" cy="13.5" r="3.2"/></>,
     user: <><circle cx="12" cy="8" r="3.5"/><path d="M5 21a7 7 0 0 1 14 0"/></>,
     palette: <><path d="M12 3a9 9 0 1 0 0 18h1.3a2 2 0 0 0 1.2-3.6 1.5 1.5 0 0 1 .9-2.7H17a4 4 0 0 0 4-4c0-4.3-4-7.7-9-7.7Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="15" cy="8" r="1"/></>,
     grid: <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
     dots: <><circle cx="5" cy="5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="19" cy="5" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="19" r="1"/><circle cx="12" cy="19" r="1"/><circle cx="19" cy="19" r="1"/></>,
     blank: <><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h10v10H7z"/></>,
     stop: <rect x="6" y="6" width="12" height="12" rx="2"/>,
-    terminal: <><path d="m4 6 6 5-6 5"/><path d="M12 16h8"/><rect x="2.5" y="3" width="19" height="18" rx="2"/></>,
-    globe: <><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></>,
-    app: <><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></>,
     eye: <><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></>,
     eyeOff: <><path d="m3 3 18 18"/><path d="M10.6 6.2A10.5 10.5 0 0 1 12 6c6.3 0 9.5 6 9.5 6a16 16 0 0 1-3.2 3.8M6.2 6.3C3.8 7.9 2.5 12 2.5 12s3.2 6 9.5 6c1.4 0 2.6-.3 3.7-.8"/></>
   };
@@ -200,10 +149,8 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
 
   const appendSkeletons = (skeletons: any[]) => {
     const created = convertToExcalidrawElements(skeletons, { regenerateIds: false });
-    const latest = api.getSceneElements();
-    const next = [...latest, ...created];
-    api.updateScene({ elements: next, captureUpdate: "IMMEDIATELY" } as any);
-    if (created.length) api.scrollToContent?.(next, { fitToContent: true, animate: true });
+    api.updateScene({ elements: [...current, ...created] });
+    api.scrollToContent?.(created, { fitToContent: true, animate: true });
     return { created: created.length, elementIds: created.map((element: any) => element.id) };
   };
 
@@ -309,31 +256,20 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
       if (typeof args.backgroundColor === "string") changes.backgroundColor = args.backgroundColor;
       if (typeof args.opacity === "number") changes.opacity = bounded(args.opacity, 100, 10, 100);
       if (!Object.keys(changes).length && !deltaX && !deltaY) return { error: "No supported changes were supplied." };
-      const latest = api.getSceneElements();
       api.updateScene({
-        elements: latest.map((element) => selectedIds.has(element.id)
-          ? { ...element, ...changes, x: element.x + deltaX, y: element.y + deltaY, version: (element.version || 0) + 1, versionNonce: Math.floor(Math.random() * 0x7fffffff), updated: Date.now() }
-          : element),
-        captureUpdate: "IMMEDIATELY"
-      } as any);
+        elements: current.map((element) => selectedIds.has(element.id) ? { ...element, ...changes, x: element.x + deltaX, y: element.y + deltaY, version: (element.version || 0) + 1 } : element)
+      });
       return { updated: selectedIds.size, changes };
     }
     case "board_delete_selected": {
       const selected = api.getAppState()?.selectedElementIds || {};
       const selectedIds = new Set(Object.keys(selected).filter((id) => selected[id]));
       if (!selectedIds.size) return { deleted: 0, message: "Nothing is selected." };
-      const latest = api.getSceneElements();
-      const now = Date.now();
-      api.updateScene({
-        elements: latest.map((element) => selectedIds.has(element.id)
-          ? { ...element, isDeleted: true, version: (element.version || 0) + 1, versionNonce: Math.floor(Math.random() * 0x7fffffff), updated: now }
-          : element),
-        captureUpdate: "IMMEDIATELY"
-      } as any);
+      api.updateScene({ elements: current.filter((element) => !selectedIds.has(element.id)) });
       return { deleted: selectedIds.size };
     }
     case "board_clear":
-      api.updateScene({ elements: [], appState: { selectedElementIds: {} }, captureUpdate: "IMMEDIATELY" } as any);
+      api.updateScene({ elements: [] });
       return { cleared: true };
     case "board_zoom_to_fit":
       api.scrollToContent?.(current, { fitToContent: true, animate: true });
@@ -357,6 +293,105 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
     default:
       return { error: "This tool is not available in the workspace." };
   }
+}
+
+
+function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
+  const query = prompt.toLowerCase();
+  const wantsVisual = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain|solve|maths|mathematics|algebra|quadratic|calculus|geometry|differentiate|integrate|plot)\b/.test(query) || /[-+]?\d*\.?\d*x\s*[+-]?\s*\d+\s*=/.test(query);
+
+  if (!wantsVisual) {
+    return "I'm here. The whiteboard and Sir Vibe are running in local demo mode, so you can explore the workspace without connecting an AI provider. Try asking me to draw a flowchart, explain a concept visually, or map out an idea. Your board and conversations save in this browser.";
+  }
+
+  const requestedTopic = prompt.replace(/^(please\s+)?(draw|explain|teach me|show me|visualise|visualize|map)\s+(a|an|the)?\s*/i, "").trim();
+  let title = requestedTopic ? "A visual guide to " + requestedTopic.slice(0, 48) : "A simple learning map";
+  let labels = ["Start with the question", "Identify the key idea", "Break it into parts", "Work through an example", "Check what you understand"];
+
+  if (/\b(machine learning|artificial intelligence|\bai\b|model training)\b/.test(query)) {
+    title = "How machine learning works";
+    labels = ["Collect example data", "Clean and prepare data", "Train a model", "Test its predictions", "Improve with feedback"];
+  } else if (/\b(voice assistant|voice agent|speech|talking assistant|sir vibe)\b/.test(query)) {
+    title = "How a voice assistant works";
+    labels = ["You speak", "Speech recognition", "Language model", "Text-to-speech", "You hear the reply"];
+  } else if (/\b(quadratic)\b/.test(query)) {
+    title = "The quadratic formula";
+    labels = ["Write ax² + bx + c = 0", "Calculate b² − 4ac", "Substitute into the formula", "Evaluate both roots", "Check each solution"];
+  } else if (/\b(algebra|equation|maths|mathematics)\b/.test(query)) {
+    title = "A visual guide to algebra";
+    labels = ["Understand the unknown", "Keep both sides balanced", "Use inverse operations", "Work through an example", "Check by substitution"];
+  } else if (/\b(photosynthesis|plant|biology|life science)\b/.test(query)) {
+    title = "How photosynthesis works";
+    labels = ["Sunlight reaches the leaf", "Roots absorb water", "Leaves take in carbon dioxide", "Glucose is produced", "Oxygen is released"];
+  } else if (/\b(project|plan|business|startup|roadmap)\b/.test(query)) {
+    title = "A practical project roadmap";
+    labels = ["Define the outcome", "Understand the people", "Plan the smallest version", "Build and test", "Learn and improve"];
+  }
+
+  const linearEquation = prompt.match(/(-?\d*\.?\d*)\s*x\s*([+-]\s*\d+(?:\.\d+)?)?\s*=\s*(-?\d+(?:\.\d+)?)/i);
+  if (linearEquation && !/[xX]\s*(?:\^2|²)/.test(prompt) && !/quadratic/.test(query) && /\b(solve|equation|maths|mathematics|algebra)\b|=/.test(query)) {
+    const rawA = linearEquation[1];
+    const coefficient = !rawA || rawA === "+" ? 1 : rawA === "-" ? -1 : Number(rawA);
+    const rawB = linearEquation[2] || "0";
+    const constant = Number(rawB.replace(/\s/g, ""));
+    const rightSide = Number(linearEquation[3]);
+    if (Number.isFinite(coefficient) && coefficient !== 0 && Number.isFinite(constant) && Number.isFinite(rightSide)) {
+      const afterInverse = rightSide - constant;
+      const answer = afterInverse / coefficient;
+      const fmt = (value: number) => Number(value.toFixed(4)).toString();
+      const worked = [
+        "Solve: " + linearEquation[0],
+        (constant === 0 ? "Keep the x term on the left." : "1. Subtract " + fmt(constant) + " from both sides.") + "   " + fmt(coefficient) + "x = " + fmt(afterInverse),
+        "2. Divide both sides by " + fmt(coefficient) + ".",
+        "x = " + fmt(answer),
+        "Check: " + fmt(coefficient) + " × " + fmt(answer) + (constant < 0 ? " − " + fmt(Math.abs(constant)) : " + " + fmt(constant)) + " = " + fmt(rightSide),
+        "Final answer: x = " + fmt(answer)
+      ];
+      worked.forEach((line, index) => executeCanvasTool(api, {
+        id: "local-maths-" + index, name: "board_create_text",
+        arguments: JSON.stringify({ text: line, x: 110, y: 130 + index * 62, fontSize: index === worked.length - 1 ? 26 : 20, color: index === worked.length - 1 ? "#24744f" : "#343348" })
+      }));
+      return "I solved the linear equation and wrote the inverse-operation steps and a substitution check on the canvas. This local solver covers simple one-variable linear equations; for more advanced algebra, proofs, graphs, calculus and other subjects, connect a reasoning model when ready.";
+    }
+  }
+
+  const nodes = labels.map((label, index) => ({
+    id: "step-" + index,
+    label,
+    x: 90 + index * 238,
+    y: 190,
+    width: 190,
+    height: 112,
+    shape: index === 0 ? "ellipse" : index === labels.length - 1 ? "diamond" : "rectangle",
+    backgroundColor: index === 0 ? "#e6f3ff" : index === labels.length - 1 ? "#e8f7ed" : "#fff3dc",
+    strokeColor: "#8b7cc7"
+  }));
+  const edges = labels.slice(1).map((_, index) => ({
+    from: "step-" + index,
+    to: "step-" + (index + 1)
+  }));
+
+  executeCanvasTool(api, {
+    id: "local-demo-title",
+    name: "board_create_text",
+    arguments: JSON.stringify({
+      text: title,
+      x: 105,
+      y: 105,
+      fontSize: 28,
+      color: "#3f376c"
+    })
+  });
+
+  const result = executeCanvasTool(api, {
+    id: "local-demo-flow",
+    name: "board_create_flowchart",
+    arguments: JSON.stringify({ nodes, edges })
+  }) as { error?: string; created?: number };
+
+  if (result?.error) return "I couldn't add that diagram: " + result.error;
+
+  return "I've drawn **" + title + "** on your whiteboard. Follow the steps from left to right, then select any shape to edit it. This is the built-in local demo agent: it works without API keys. Connect an AI provider later when you're ready for open-ended reasoning.";
 }
 
 async function streamCompletion(
@@ -401,8 +436,6 @@ async function streamCompletion(
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
-  const sessions = workspace.nodes;
-  const activeId = workspace.activeNodeId;
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [selectedModel, setSelectedModel] = useState(readModelPreference);
   const [providerConfigured, setProviderConfigured] = useState(false);
@@ -412,22 +445,13 @@ function App() {
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>(readBackgroundPreference);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [profileTab, setProfileTab] = useState<"settings" | "nodes">("settings");
   const [activeTool, setActiveTool] = useState("selection");
-  const [nodeCreateOpen, setNodeCreateOpen] = useState(false);
-  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
-  const [inspectorNodeId, setInspectorNodeId] = useState<string | null>(null);
-  const [executionToken, setExecutionToken] = useState(readExecutionToken);
-  const [executionTokenInput, setExecutionTokenInput] = useState(readExecutionToken);
-  const [executionCapabilities, setExecutionCapabilities] = useState<Record<string, any> | null>(null);
-  const [executionBusyNodeId, setExecutionBusyNodeId] = useState<string | null>(null);
-  const dragNodeRef = useRef<{ id: string; pointerId: number; startX: number; startY: number; nodeX: number; nodeY: number } | null>(null);
-  const runtimeClientRef = useRef(new NodeRuntimeClient());
-  const workspaceRef = useRef(workspace);
-  const [viewTransform, setViewTransform] = useState({ scrollX: 0, scrollY: 0, zoom: 1 });
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("Microphone off");
   const [voiceInterim, setVoiceInterim] = useState("");
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState("Camera off");
+  const [faceCount, setFaceCount] = useState(-1);
   const [sirMood, setSirMood] = useState<SirVibesMood>("idle");
   const [sirMouthLevel, setSirMouthLevel] = useState(0);
   const [sirPosition, setSirPosition] = useState<{ x: number; y: number } | null>(null);
@@ -437,93 +461,84 @@ function App() {
   const [notice, setNotice] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
+  const [drawingsOpen, setDrawingsOpen] = useState(false);
+  const [renamingDrawingId, setRenamingDrawingId] = useState<string | null>(null);
+  const [renameDrawingTitle, setRenameDrawingTitle] = useState("");
+  const [chatPosition, setChatPosition] = useState({ x: 24, y: 20 });
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraProviderRef = useRef<CameraPresenceProvider | null>(null);
   const apiRef = useRef<CanvasApi | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const voiceActiveRef = useRef(false);
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const persistTimer = useRef<number | null>(null);
-  const lastSceneRef = useRef<any>(null);
   const lastCanvasChangeRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const sirManuallyMovedRef = useRef(false);
+  const chatDragRef = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
-  const nodeCreateRef = useRef<HTMLDivElement | null>(null);
   const pendingToolRef = useRef<string | null>(null);
   const voiceControllerRef = useRef<VoiceInputController | null>(null);
   const ttsRef = useRef<KokoroSpeechProvider | null>(null);
   const playbackRef = useRef<AudioPlaybackController | null>(null);
   const voicePromptRef = useRef<(text: string) => void>(() => undefined);
-  const activeSession = sessions.find((session) => session.id === activeId) || sessions[0];
-  const inspectorNode = sessions.find((session) => session.id === inspectorNodeId) || null;
-  const setActiveId = useCallback((id: string) => setWorkspace((previous) => ({ ...previous, activeNodeId: id })), []);
-  const updateSession = useCallback((id: string, updater: (session: any) => any) => {
+  const currentDrawingId = workspace.activeDrawingId;
+  const updateCurrent = useCallback((updater: (current: WorkspaceData) => WorkspaceData) => {
     setWorkspace((previous) => {
-      const current = previous.nodes.find((node) => node.id === id);
-      if (!current) return previous;
-      const updated = updater({ ...current, ...previous.board });
-      return { ...previous, nodes: previous.nodes.map((node) => node.id === id ? {
-        ...node, title: typeof updated.title === "string" ? updated.title : node.title,
-        updatedAt: Number(updated.updatedAt) || Date.now(),
-        messages: Array.isArray(updated.messages) ? updated.messages : node.messages,
-        history: Array.isArray(updated.history) ? updated.history : node.history
-      } : node) };
+      const next = updater(previous);
+      if (!next.activeDrawingId) return next;
+      const updatedAt = Date.now();
+      const saved: DrawingDocument = { id: next.activeDrawingId, title: next.title, createdAt: next.createdAt,
+        updatedAt, board: next.board, messages: next.messages, history: next.history };
+      return { ...next, updatedAt,
+        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId ? saved : drawing) };
     });
   }, []);
-  const workspaceContext = useMemo(() => {
-    const nodes = [...workspace.nodes]
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 48)
-      .map((node) => ({
-        id: node.id,
-        title: node.title,
-        kind: node.kind,
-        hidden: node.hidden,
-        groupId: node.groupId,
-        connectedNodeIds: node.connections,
-        execution: node.execution ? {
-          status: node.execution.status,
-          provider: node.execution.provider,
-          taskId: node.execution.taskId,
-          output: typeof node.execution.outputData === "string" ? node.execution.outputData.slice(0, 400) : node.execution.outputData == null ? null : JSON.stringify(node.execution.outputData).slice(0, 400),
-          error: node.execution.error
-        } : undefined,
-        recentContext: node.messages.slice(-2).map((message) => ({
-          role: message.role,
-          excerpt: message.content.slice(0, 180)
-        }))
-      }));
-    return JSON.stringify({
-      description: "One visual workspace. Chat threads and real execution nodes share a persistent graph. Execution nodes are backed by provider sessions, not simulated cards.",
-      activeNodeId: workspace.activeNodeId,
-      totalNodeCount: workspace.nodes.length,
-      includedRecentNodes: nodes.length,
-      nodes,
-      directedEdges: workspace.edges
-    });
-  }, [workspace.activeNodeId, workspace.nodes, workspace.edges]);
+
+  async function ensureTtsProvider(): Promise<KokoroSpeechProvider | null> {
+    if (ttsRef.current) return ttsRef.current;
+    const playback = playbackRef.current;
+    if (!playback) return null;
+    try {
+      const { KokoroSpeechProvider: Provider } = await import("./tts/kokoro");
+      const provider = new Provider(playback);
+      ttsRef.current = provider;
+      return provider;
+    } catch {
+      setVoiceStatus("Browser voice fallback available");
+      return null;
+    }
+  }
+  const workspaceContext = useMemo(() => JSON.stringify({
+    description: "One continuous visual learning canvas. The current drawing and its conversation are the only workspace context.",
+    drawingTitle: workspace.title,
+    elementCount: workspace.board.elements.length,
+    recentConversation: workspace.messages.slice(-8).map((message) => ({ role: message.role, excerpt: message.content.slice(0, 280) })),
+    visibleBoardContent: workspace.board.elements.slice(0, 80).map((element: any) => ({
+      type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
+      text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
+    }))
+  }), [workspace.title, workspace.board.elements, workspace.messages]);
 
   useEffect(() => {
-    if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) setActiveId(sessions[0].id);
-  }, [activeId, sessions, setActiveId]);
-
-  useEffect(() => {
-    workspaceRef.current = workspace;
     try {
       localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
+      // A pending canvas debounce means there are still newer edits to persist.
+      if (persistTimer.current === null) setStatus("Saved locally");
     } catch {
       setStatus("Storage full");
     }
   }, [workspace]);
 
   useEffect(() => {
-    if (!activeSession) return;
     try {
       localStorage.setItem(MODEL_KEY, selectedModel);
     } catch {
       // Preferences are optional when storage is disabled.
     }
-  }, [selectedModel, activeSession]);
+  }, [selectedModel]);
 
   useEffect(() => {
     try {
@@ -556,7 +571,6 @@ function App() {
         voiceControllerRef.current?.setPlaybackActive(false);
       }
     );
-    const tts = new KokoroSpeechProvider(playback);
     const voice = new VoiceInputController({
       onTranscript: (text) => voicePromptRef.current(text),
       onInterim: setVoiceInterim,
@@ -572,12 +586,11 @@ function App() {
       }
     });
     playbackRef.current = playback;
-    ttsRef.current = tts;
     voiceControllerRef.current = voice;
     return () => {
       void voice.stop();
-      tts.cancel();
-      void tts.unload();
+      ttsRef.current?.cancel();
+      void ttsRef.current?.unload();
       void playback.close();
       playbackRef.current = null;
       ttsRef.current = null;
@@ -585,18 +598,21 @@ function App() {
     };
   }, []);
 
+  useEffect(() => () => {
+    void cameraProviderRef.current?.stop();
+    cameraProviderRef.current = null;
+  }, []);
+
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (!workspaceMenuRef.current?.contains(target)) setWorkspaceMenuOpen(false);
       if (!profileMenuRef.current?.contains(target)) setProfileOpen(false);
-      if (!nodeCreateRef.current?.contains(target)) setNodeCreateOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setWorkspaceMenuOpen(false);
         setProfileOpen(false);
-        setNodeCreateOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -608,90 +624,50 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     void fetch("/api/config")
       .then((response) => response.json())
-      .then((data) => setProviderConfigured(Boolean(data.llmConfigured)))
-      .catch(() => setProviderConfigured(false));
-    void runtimeClientRef.current.capabilities()
-      .then(setExecutionCapabilities)
-      .catch(() => setExecutionCapabilities(null));
-    void refreshModels();
+      .then((data) => {
+        if (cancelled) return;
+        const configured = Boolean(data.llmConfigured);
+        setProviderConfigured(configured);
+        if (configured) void refreshModels();
+      })
+      .catch(() => {
+        if (!cancelled) setProviderConfigured(false);
+      });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
-    if (!apiRef.current || !activeSession) return;
+    if (!apiRef.current) return;
     apiRef.current.updateScene({
       elements: workspace.board.elements || [],
-      appState: {
-        ...(workspace.board.appState || {}),
-        viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
-      },
+      appState: { ...(workspace.board.appState || {}), viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" },
       files: workspace.board.files || {}
     });
     window.setTimeout(() => apiRef.current?.scrollToContent?.(workspace.board.elements || [], { fitToContent: true }), 80);
-    lastSceneRef.current = activeSession.id;
-  }, [activeId, backgroundMode]);
+    lastCanvasChangeRef.current = JSON.stringify(workspace.board);
+  }, [workspace.activeDrawingId, backgroundMode]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [activeSession?.messages, panel]);
+  }, [workspace.messages, panel]);
 
-  // Sir Vibes follows the active semantic node, staying beside its card.
+  // Keep Sir Vibe in the corner unless the user chooses to move him.
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
-
-    const placeBesideActiveNode = () => {
-      const width = stage.clientWidth;
-      const height = stage.clientHeight;
-      const zoom = viewTransform.zoom || 1;
-      if (!activeSession || activeSession.hidden) {
-        setSirPosition({ x: 18, y: Math.max(18, height - 300) });
-        return;
-      }
-
-      const nodeLeft = (activeSession.x + viewTransform.scrollX) * zoom;
-      const nodeTop = (activeSession.y + viewTransform.scrollY) * zoom;
-      const nodeWidth = 232 * zoom;
-      const avatarWidth = 190;
-      const avatarHeight = 300;
-      const rightSpace = width - (nodeLeft + nodeWidth);
-      const preferredX = rightSpace >= avatarWidth + 18
-        ? nodeLeft + nodeWidth + 14
-        : nodeLeft - avatarWidth - 14;
-      const x = Math.max(8, Math.min(Math.max(8, width - avatarWidth - 8), preferredX));
-      const y = Math.max(8, Math.min(Math.max(8, height - avatarHeight - 8), nodeTop - 45));
-      setSirPosition((current) =>
-        current && Math.abs(current.x - x) < 2 && Math.abs(current.y - y) < 2
-          ? current
-          : { x, y }
-      );
-
-      const targetX = (activeSession.x + viewTransform.scrollX + 116) * zoom;
-      const targetY = (activeSession.y + viewTransform.scrollY + 70) * zoom;
-      setSirGaze({
-        x: Math.max(-1, Math.min(1, (targetX - (x + 95)) / 160)),
-        y: Math.max(-1, Math.min(1, (targetY - (y + 155)) / 150))
-      });
+    const placeCompanion = () => {
+      if (sirManuallyMovedRef.current) return;
+      setSirPosition({ x: Math.max(8, stage.clientWidth - 151), y: Math.max(8, stage.clientHeight - 197) });
     };
-
-    placeBesideActiveNode();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(placeBesideActiveNode) : null;
+    placeCompanion();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(placeCompanion) : null;
     observer?.observe(stage);
-    window.addEventListener("resize", placeBesideActiveNode);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", placeBesideActiveNode);
-    };
-  }, [
-    activeId,
-    activeSession?.x,
-    activeSession?.y,
-    activeSession?.hidden,
-    viewTransform.scrollX,
-    viewTransform.scrollY,
-    viewTransform.zoom
-  ]);
+    window.addEventListener("resize", placeCompanion);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", placeCompanion); };
+  }, []);
 
   async function refreshModels() {
     setLoadingModels(true);
@@ -702,8 +678,9 @@ function App() {
       const list = (data.models || []) as OpenRouterModel[];
       setModels(list);
       setSelectedModel((current) => current || list[0]?.id || "openai/gpt-4o-mini");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not load models.");
+    } catch {
+      // Model discovery is optional. Local demo mode remains available offline.
+      setModels([]);
     } finally {
       setLoadingModels(false);
     }
@@ -711,7 +688,7 @@ function App() {
 
   const onCanvasReady = useCallback((api: CanvasApi | null) => {
     apiRef.current = api;
-    if (api && activeSession) {
+    if (api) {
       api.updateScene({ elements: workspace.board.elements || [],
         appState: { ...(workspace.board.appState || {}), viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" },
         files: workspace.board.files || {} });
@@ -721,27 +698,11 @@ function App() {
         pendingToolRef.current = null;
       }
     }
-  }, [activeId, backgroundMode]);
+  }, [workspace.activeDrawingId, workspace.board, backgroundMode]);
 
   const onCanvasChange = useCallback((elements: any[], appState: any, files: Record<string, any>) => {
-    if (!activeSession) return;
-
     const nextTool = String(appState.activeTool?.type || "selection");
     setActiveTool((current) => current === nextTool ? current : nextTool);
-
-    const zoom = typeof appState.zoom === "number" ? appState.zoom : Number(appState.zoom?.value) || 1;
-    const nextViewport = {
-      scrollX: Number(appState.scrollX) || 0,
-      scrollY: Number(appState.scrollY) || 0,
-      zoom
-    };
-    setViewTransform((current) =>
-      current.scrollX === nextViewport.scrollX &&
-      current.scrollY === nextViewport.scrollY &&
-      current.zoom === nextViewport.zoom
-        ? current
-        : nextViewport
-    );
 
     const safeAppState = {
       viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent",
@@ -766,283 +727,35 @@ function App() {
 
     if (persistTimer.current) window.clearTimeout(persistTimer.current);
     setStatus("Saving…");
-    persistTimer.current = window.setTimeout(() => setWorkspace((previous) => {
-      if (JSON.stringify(previous.board) === signature) return previous;
-      return {
-        ...previous,
-        board: nextBoard,
-        nodes: previous.nodes.map((node) => node.id === activeSession.id
-          ? { ...node, updatedAt: Date.now() }
-          : node)
-      };
-    }), 450);
-  }, [activeSession?.id, backgroundMode]);
-
-  function commitWorkspace(updater: (previous: WorkspaceData) => WorkspaceData) {
-    setWorkspace((previous) => {
-      const next = updater(previous);
-      workspaceRef.current = next;
-      return next;
-    });
-  }
-
-  function patchExecution(nodeId: string, patch: Partial<ExecutionRecord>) {
-    commitWorkspace((previous) => ({
-      ...previous,
-      nodes: previous.nodes.map((node) => node.id === nodeId
-        ? { ...node, execution: { ...node.execution, ...patch }, updatedAt: Date.now() }
-        : node)
-    }));
-  }
-
-  function appendExecutionLog(nodeId: string, message: string, level: "info" | "stdout" | "stderr" | "warning" | "error" = "info") {
-    if (!message) return;
-    commitWorkspace((previous) => ({
-      ...previous,
-      nodes: previous.nodes.map((node) => node.id === nodeId
-        ? { ...node, updatedAt: Date.now(), execution: { ...node.execution, logs: [...node.execution.logs, makeExecutionLog(message, level)].slice(-240) } }
-        : node)
-    }));
-  }
-
-  function applyExecutionResult(nodeId: string, action: string, result: Record<string, any>) {
-    commitWorkspace((previous) => ({
-      ...previous,
-      nodes: previous.nodes.map((node) => {
-        if (node.id !== nodeId) return node;
-        const current = node.execution || createExecutionRecord(node.kind);
-        const metadata = { ...current.metadata };
-        if (result.session && typeof result.session === "object") metadata.runtimeSession = result.session;
-        if (result.metadata && typeof result.metadata === "object") Object.assign(metadata, result.metadata);
-        if (typeof result.debuggerFullscreenUrl === "string") metadata.debuggerFullscreenUrl = result.debuggerFullscreenUrl;
-        if (typeof result.url === "string") metadata.currentUrl = result.url;
-        if (typeof result.title === "string") metadata.pageTitle = result.title;
-        if (typeof result.text === "string") metadata.pageText = result.text;
-        if (typeof result.screenshotBase64 === "string") metadata.screenshotDataUrl = "data:" + String(result.mimeType || "image/jpeg") + ";base64," + result.screenshotBase64;
-        if (result.confirmationRequired && typeof result.command === "string") metadata.pendingCommand = result.command;
-        else if (action === "terminal_run") delete metadata.pendingCommand;
-        if (action !== "create") {
-          metadata.lastActionStatus = result.status === "waiting" ? "waiting"
-            : result.status === "failed" ? "failed"
-            : result.status === "cancelled" ? "cancelled" : "completed";
-          metadata.lastActionAt = Date.now();
-        }
-        const session = result.session && typeof result.session === "object" ? result.session as Record<string, unknown> : null;
-        const sessionId = session ? String(session.sandboxId || session.browserSessionId || current.sessionId || "") : current.sessionId;
-        let status = (result.status || current.status) as ExecutionState;
-        if (node.kind === "terminal" && action === "terminal_run" && result.status === "completed") status = "running";
-        const logs = [...current.logs];
-        if (result.streamed !== true) {
-          if (typeof result.output === "string" && result.output) logs.push(makeExecutionLog(result.output, "stdout"));
-          else {
-            if (typeof result.stdout === "string" && result.stdout) logs.push(makeExecutionLog(result.stdout, "stdout"));
-            if (typeof result.stderr === "string" && result.stderr) logs.push(makeExecutionLog(result.stderr, "stderr"));
-          }
-        }
-        if (typeof result.message === "string" && result.message) logs.push(makeExecutionLog(result.message, "info"));
-        const outputData = result.result !== undefined ? result.result
-          : (action === "terminal_run" || action === "browser_inspect" || action === "app_execute") ? result
-          : current.outputData;
+    persistTimer.current = window.setTimeout(() => {
+      persistTimer.current = null;
+      setWorkspace((previous) => {
+        if (JSON.stringify(previous.board) === signature) return previous;
+        const updatedAt = Date.now();
+        const next = { ...previous, board: nextBoard, updatedAt };
+        if (!next.activeDrawingId) return next;
         return {
-          ...node, updatedAt: Date.now(),
-          execution: {
-            ...current, status, sessionId, metadata, outputData,
-            error: result.error || (result.confirmationRequired ? result.message || "Confirmation required." : null),
-            logs: logs.slice(-240)
-          }
+          ...next,
+          drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
+            ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt }
+            : drawing)
         };
-      })
-    }));
-  }
-
-  async function createExecutionNode(
-    kind: "terminal" | "browser" | "app",
-    appId?: string,
-    options: { focus?: boolean; x?: number; y?: number; name?: string } = {}
-  ): Promise<{ nodeId: string; status: string; title: string; error?: string }> {
-    const index = workspaceRef.current.nodes.length;
-    const appNames: Record<string, string> = { github: "GitHub", gmail: "Gmail", whatsapp: "WhatsApp", youtube: "YouTube", drive: "Google Drive", canva: "Canva" };
-    const title = options.name || (kind === "terminal" ? "Terminal" : kind === "browser" ? "Browser" : (appNames[appId || "github"] || "App"));
-    const node = makeSession(title, kind, options.x ?? (180 + (index % 3) * 350), options.y ?? (150 + Math.floor(index / 3) * 245));
-    node.execution = { ...createExecutionRecord(kind, appId), status: "initializing", taskId: crypto.randomUUID() };
-    commitWorkspace((previous) => ({
-      ...previous,
-      nodes: [...previous.nodes, node],
-      activeNodeId: options.focus === false ? previous.activeNodeId : node.id
-    }));
-    if (options.focus !== false) {
-      setInspectorNodeId(node.id);
-      setPanel(null);
-      setProfileOpen(false);
-    }
-    setNodeCreateOpen(false);
-    setExecutionBusyNodeId(node.id);
-    appendExecutionLog(node.id, "Requesting " + (kind === "app" ? "application connector" : kind + " environment") + "…");
-    try {
-      const result = await runtimeClientRef.current.create({ nodeId: node.id, kind, appId, displayName: title });
-      applyExecutionResult(node.id, "create", result);
-      setNotice(title + " node created · " + String(result.status || "ready"));
-      return { nodeId: node.id, status: String(result.status || "running"), title };
-    } catch (error) {
-      const e = error as Error & { code?: string };
-      const waiting = ["provider_not_configured", "execution_gate_not_configured", "unauthorized", "integration_unavailable"].includes(String(e.code));
-      patchExecution(node.id, { status: waiting ? "waiting" : "failed", error: e.message || "The execution environment could not be created." });
-      appendExecutionLog(node.id, e.message || "The execution environment could not be created.", "error");
-      setNotice(title + " node created, but its provider is unavailable.");
-      return { nodeId: node.id, status: waiting ? "waiting" : "failed", title, error: e.message };
-    } finally {
-      setExecutionBusyNodeId(null);
-    }
-  }
-
-  async function performNodeAction(nodeId: string, action: string, args: Record<string, unknown> = {}): Promise<Record<string, any>> {
-    const node = workspaceRef.current.nodes.find((item) => item.id === nodeId);
-    if (!node || !["terminal", "browser", "app"].includes(node.kind)) throw new Error("Execution node not found.");
-    if (!executionToken) throw new Error("Enter the execution access token in Settings before using execution nodes.");
-    const pendingDependencies = dependenciesForNode(workspaceRef.current.edges, nodeId)
-      .filter((dependencyId) => {
-        const source = workspaceRef.current.nodes.find((item) => item.id === dependencyId);
-        return source?.execution.status !== "completed" && source?.execution.metadata.lastActionStatus !== "completed";
       });
-    if (pendingDependencies.length) {
-      const names = pendingDependencies.map((id) => workspaceRef.current.nodes.find((item) => item.id === id)?.title || id);
-      throw new Error("Waiting for upstream node dependencies to complete: " + names.join(", "));
-    }
-    const session = (node.execution.metadata.runtimeSession || {}) as Record<string, unknown>;
-    setExecutionBusyNodeId(nodeId);
-    try {
-      let streamed = false;
-      const result = await runtimeClientRef.current.action({
-        nodeId,
-        kind: node.kind as "terminal" | "browser" | "app",
-        session,
-        action,
-        args
-      }, (event) => {
-        const output = typeof event.text === "string" ? event.text : "";
-        if (!output) return;
-        streamed = true;
-        appendExecutionLog(nodeId, output, event.stream === "stderr" ? "stderr" : "stdout");
-      });
-      applyExecutionResult(nodeId, action, streamed ? { ...result, streamed: true } : result);
-      return result;
-    } catch (error) {
-      const e = error as Error & { code?: string };
-      const waiting = ["provider_not_configured", "execution_gate_not_configured", "unauthorized", "integration_unavailable"].includes(String(e.code));
-      patchExecution(nodeId, { status: waiting ? "waiting" : "failed", error: e.message || "Node operation failed." });
-      appendExecutionLog(nodeId, e.message || "Node operation failed.", "error");
-      throw error;
-    } finally {
-      setExecutionBusyNodeId(null);
-    }
-  }
-
-  function saveExecutionToken() {
-    writeExecutionToken(executionTokenInput);
-    setExecutionToken(executionTokenInput.trim());
-    setNotice(executionTokenInput.trim() ? "Execution token saved for this browser tab." : "Execution token cleared.");
-  }
-
-  async function executeWorkspaceTool(api: CanvasApi, call: ToolCall): Promise<unknown> {
-    const args = parseToolArguments(call.arguments);
-    switch (call.name) {
-      case "workspace_create_node": {
-        const kind = args.kind === "browser" || args.kind === "app" ? args.kind : "terminal";
-        return createExecutionNode(kind, typeof args.appId === "string" ? args.appId : undefined, {
-          focus: false,
-          x: typeof args.x === "number" ? args.x : undefined,
-          y: typeof args.y === "number" ? args.y : undefined,
-          name: typeof args.name === "string" ? args.name : undefined
-        });
-      }
-      case "workspace_connect_nodes": {
-        const result = connectNodes(
-          String(args.sourceNodeId || ""),
-          String(args.destinationNodeId || ""),
-          args.type === "data" || args.type === "reference" ? args.type : "dependency"
-        );
-        return result ? { connected: true, ...result } : { error: "The requested node connection was rejected." };
-      }
-      case "workspace_pass_output": {
-        const sourceNodeId = String(args.sourceNodeId || "");
-        const destinationNodeId = String(args.destinationNodeId || "");
-        const current = workspaceRef.current;
-        const source = current.nodes.find((node) => node.id === sourceNodeId);
-        const destination = current.nodes.find((node) => node.id === destinationNodeId);
-        if (!source || !destination) return { error: "Both source and destination nodes must exist." };
-        const key = typeof args.key === "string" && args.key.trim() ? args.key.slice(0, 100) : "upstreamOutput";
-        const output = source.execution.outputData;
-        const edges = addDirectedEdge(current.edges, sourceNodeId, destinationNodeId, "data");
-        commitWorkspace((previous) => ({
-          ...previous,
-          edges,
-          nodes: previous.nodes.map((node) => node.id === destinationNodeId
-            ? { ...node, execution: { ...node.execution, inputData: { ...node.execution.inputData, [key]: output }, logs: [...node.execution.logs, makeExecutionLog("Received data from " + source.title, "info")].slice(-240) } }
-            : node)
-        }));
-        return { passed: true, sourceNodeId, destinationNodeId, key, output };
-      }
-      case "terminal_run":
-        return performNodeAction(String(args.nodeId || ""), "terminal_run", { command: args.command, cwd: args.cwd, timeoutMs: args.timeoutMs });
-      case "terminal_read":
-        return performNodeAction(String(args.nodeId || ""), "terminal_read", {});
-      case "terminal_input":
-        return performNodeAction(String(args.nodeId || ""), "terminal_input", { input: args.input });
-      case "workspace_inspect_node": {
-        const node = workspaceRef.current.nodes.find((item) => item.id === String(args.nodeId || ""));
-        if (!node) return { error: "Node not found." };
-        return {
-          id: node.id, title: node.title, kind: node.kind,
-          status: node.execution.status, provider: node.execution.provider,
-          inputData: node.execution.inputData, outputData: node.execution.outputData,
-          error: node.execution.error, recentLogs: node.execution.logs.slice(-12)
-        };
-      }
-      case "browser_navigate":
-        return performNodeAction(String(args.nodeId || ""), "browser_navigate", { url: args.url });
-      case "browser_inspect":
-        return performNodeAction(String(args.nodeId || ""), "browser_inspect", {});
-      case "browser_scroll":
-        return performNodeAction(String(args.nodeId || ""), "browser_scroll", { amount: args.amount });
-      case "browser_screenshot": {
-        const result = await performNodeAction(String(args.nodeId || ""), "browser_screenshot", {});
-        const { screenshotBase64, ...summary } = result;
-        return { ...summary, screenshotCaptured: Boolean(screenshotBase64) };
-      }
-      case "browser_click":
-        return performNodeAction(String(args.nodeId || ""), "browser_click", { selector: args.selector });
-      case "browser_fill":
-        return performNodeAction(String(args.nodeId || ""), "browser_fill", { selector: args.selector, value: args.value });
-      case "app_execute":
-        return performNodeAction(String(args.nodeId || ""), "app_execute", { operation: args.operation, owner: args.owner, repo: args.repo });
-      default:
-        return executeCanvasTool(api, call);
-    }
-  }
+    }, 450);
+  }, [currentDrawingId, backgroundMode]);
 
   const addActivityMessage = (text: string) => {
-    if (!activeSession) return;
-    updateSession(activeSession.id, (session) => ({
-      ...session,
-      messages: [...session.messages, { role: "assistant", content: text }]
-    }));
+    updateCurrent((current) => ({ ...current, messages: [...current.messages, { role: "assistant", content: text }], updatedAt: Date.now() }));
   };
 
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
     const prompt = rawPrompt.trim();
-    if (!prompt || busy || !activeSession) return;
+    if (!prompt || busy) return;
     const api = apiRef.current;
     if (!api) {
       setNotice("The whiteboard is still loading. Try again in a moment.");
       return;
     }
-    if (!providerConfigured) {
-      setNotice("Add OPENROUTER_API_KEY to the server environment before chatting.");
-      setProfileTab("settings");
-      setProfileOpen(true);
-      return;
-    }
-
     if (!fromVoice) setDraft("");
     if (!fromVoice && workspaceMode === "chat") setPanel("assistant");
     setBusy(true);
@@ -1052,14 +765,13 @@ function App() {
     setNotice("");
     const controller = new AbortController();
     abortRef.current = controller;
-    const currentId = activeSession.id;
     const history: LlmMessage[] = [
-      ...activeSession.history,
+      ...workspace.history,
       { role: "user", content: prompt }
     ];
-    updateSession(currentId, (session) => ({
+    updateCurrent((session) => ({
       ...session,
-      title: ["New chat", "New project", "New learning", "Start here"].includes(session.title) ? prompt.replace(/\\s+/g, " ").slice(0, 42) : session.title,
+      title: session.title === "Untitled drawing" ? prompt.replace(/\s+/g, " ").slice(0, 42) : session.title,
       updatedAt: Date.now(),
       messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
       history
@@ -1068,14 +780,49 @@ function App() {
     let completed = false;
     let spokenReply = "";
     try {
-      for (let round = 0; round < 10; round += 1) {
+      if (!providerConfigured) {
+        spokenReply = runLocalDemoAgent(prompt, api);
+        history.push({ role: "assistant", content: spokenReply });
+        updateCurrent((session) => ({
+          ...session,
+          messages: [
+            ...session.messages.slice(0, -1),
+            { role: "assistant", content: spokenReply }
+          ],
+          history,
+          updatedAt: Date.now()
+        }));
+        setNotice("Local demo mode · no API keys required");
+        completed = true;
+
+        if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
+          try {
+            const tts = await ensureTtsProvider();
+            const playback = playbackRef.current;
+            if (tts && playback) {
+              setSirMood("speaking");
+              const turn = await tts.openTurn();
+              turn.pushText(spokenReply);
+              await turn.finish();
+              await playback.waitForIdle();
+            }
+          } catch {
+            setVoiceStatus("Browser voice fallback available");
+          }
+        } else {
+          setSirMood("happy");
+        }
+        return;
+      }
+
+      for (let round = 0; round < 5; round += 1) {
         let responseText = "";
         let calls: ToolCall[] = [];
         await streamCompletion(history, selectedModel || "openai/gpt-4o-mini", controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
             const previousText = responseText;
             responseText += message.text;
-            updateSession(currentId, (session) => {
+            updateCurrent((session) => {
               const next = [...session.messages];
               const last = next[next.length - 1];
               if (last?.role === "assistant" && (last.content === "…" || last.content === previousText)) {
@@ -1098,7 +845,7 @@ function App() {
             history.push({ role: "assistant", content: responseText });
             spokenReply = responseText;
           } else {
-            updateSession(currentId, (session) => ({
+            updateCurrent((session) => ({
               ...session,
               messages: session.messages.filter((message: DisplayMessage, index: number) =>
                 !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
@@ -1119,53 +866,22 @@ function App() {
           }))
         });
 
-        const parallelSafeNames = new Set([
-          "workspace_create_node", "workspace_inspect_node",
-          "terminal_run", "terminal_read", "terminal_input",
-          "browser_navigate", "browser_inspect", "browser_scroll", "browser_screenshot", "browser_click", "browser_fill",
-          "app_execute"
-        ]);
-        const targetIds = calls.map((call) => {
-          try { return String(parseToolArguments(call.arguments).nodeId || ""); } catch { return ""; }
-        }).filter(Boolean);
-        const dependencyConflict = targetIds.some((sourceId) =>
-          targetIds.some((destinationId) =>
-            sourceId !== destinationId && hasDependencyPath(workspaceRef.current.edges, sourceId, destinationId)
-          )
-        );
-        const canRunInParallel = calls.length > 1 &&
-          calls.every((call) => parallelSafeNames.has(call.name)) &&
-          targetIds.length === new Set(targetIds).size &&
-          !dependencyConflict;
-        const orderedCalls = [...calls];
-        if (!canRunInParallel) {
+        for (const call of calls) {
+          setNotice("Working on the whiteboard: " + call.name.replaceAll("_", " ") + "…");
+          let result: unknown;
           try {
-            const graphOrder = topologicalNodeIds(workspaceRef.current.nodes.map((node) => node.id), workspaceRef.current.edges);
-            const rank = new Map(graphOrder.map((nodeId, index) => [nodeId, index]));
-            orderedCalls.sort((left, right) => {
-              const leftId = (() => { try { return String(parseToolArguments(left.arguments).nodeId || ""); } catch { return ""; } })();
-              const rightId = (() => { try { return String(parseToolArguments(right.arguments).nodeId || ""); } catch { return ""; } })();
-              return (rank.get(leftId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(rightId) ?? Number.MAX_SAFE_INTEGER);
-            });
-          } catch { /* Invalid cycles are rejected at connection time; keep tool order if legacy data is malformed. */ }
-        }
-        const executeOne = async (call: ToolCall) => {
-          setNotice("Working on: " + call.name.replaceAll("_", " ") + "…");
-          try { return { call, result: await executeWorkspaceTool(api, call) }; }
-          catch (error) { return { call, result: { error: error instanceof Error ? error.message : "Workspace operation failed." } }; }
-        };
-        const results = canRunInParallel
-          ? await Promise.all(calls.map(executeOne))
-          : await (async () => {
-              const output = [];
-              for (const call of orderedCalls) output.push(await executeOne(call));
-              return output;
-            })();
-        for (const item of results) {
-          history.push({ role: "tool", tool_call_id: item.call.id, content: JSON.stringify(item.result) });
+            result = executeCanvasTool(api, call);
+          } catch (error) {
+            result = { error: error instanceof Error ? error.message : "Canvas operation failed." };
+          }
+          history.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: JSON.stringify(result)
+          });
         }
 
-        updateSession(currentId, (session) => ({
+        updateCurrent((session) => ({
           ...session,
           history,
           updatedAt: Date.now()
@@ -1185,12 +901,12 @@ function App() {
           addActivityMessage(responseText);
         }
       }
-      updateSession(currentId, (session) => ({ ...session, history, updatedAt: Date.now() }));
+      updateCurrent((session) => ({ ...session, history, updatedAt: Date.now() }));
       setNotice("");
 
       if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
         try {
-          const tts = ttsRef.current;
+          const tts = await ensureTtsProvider();
           const playback = playbackRef.current;
           if (tts && playback) {
             setSirMood("speaking");
@@ -1293,111 +1009,139 @@ function App() {
     setNotice("Stopped.");
   }
 
-  function createNode(kind: NodeKind = "chat") {
-    if (kind === "terminal" || kind === "browser" || kind === "app") {
-      void createExecutionNode(kind, kind === "app" ? "github" : undefined);
-      return;
+  function flushCurrentDrawing() {
+    if (persistTimer.current) {
+      window.clearTimeout(persistTimer.current);
+      persistTimer.current = null;
     }
-    const index = workspaceRef.current.nodes.length;
-    const title = kind === "project" ? "New project" : kind === "learning" ? "New learning" : "New chat";
-    const node = makeSession(title, kind, 180 + (index % 3) * 350, 150 + Math.floor(index / 3) * 245);
-    commitWorkspace((previous) => ({ ...previous, nodes: [...previous.nodes, node], activeNodeId: node.id }));
-    setInspectorNodeId(null);
-    setNodeCreateOpen(false);
-    setPanel(workspaceMode === "chat" ? "assistant" : null);
-    setNotice((kind === "learning" ? "Learning" : kind === "project" ? "Project" : "Chat") + " node created.");
-  }
-
-  function selectNode(id: string) {
-    if (connectingFromId) {
-      if (connectingFromId !== id) connectNodes(connectingFromId, id, "dependency");
-      else setConnectingFromId(null);
-      return;
-    }
-    const selected = workspaceRef.current.nodes.find((node) => node.id === id);
-    setActiveId(id);
-    if (selected && ["terminal", "browser", "app"].includes(selected.kind)) {
-      setInspectorNodeId(id);
-      setPanel(null);
-    } else {
-      setInspectorNodeId(null);
-      setPanel(workspaceMode === "chat" ? "assistant" : null);
-    }
-  }
-
-  function connectNodes(fromId: string, toId: string, type: EdgeType = "dependency"): { sourceNodeId: string; destinationNodeId: string; type: EdgeType } | null {
-    if (fromId === toId) return null;
-    const current = workspaceRef.current;
-    const from = current.nodes.find((node) => node.id === fromId);
-    const to = current.nodes.find((node) => node.id === toId);
-    if (!from || !to) return null;
-    try {
-      const edges = addDirectedEdge(current.edges, fromId, toId, type);
-      if (type === "dependency") topologicalNodeIds(current.nodes.map((node) => node.id), edges);
-      const groupId = from.groupId || to.groupId || crypto.randomUUID();
-      const mergeGroups = new Set([from.groupId, to.groupId].filter(Boolean));
-      commitWorkspace((previous) => ({
-        ...previous,
-        edges,
-        nodes: previous.nodes.map((node) => {
-          const inGroup = node.id === fromId || node.id === toId || Boolean(node.groupId && mergeGroups.has(node.groupId));
-          if (!inGroup) return node;
-          return {
-            ...node, groupId,
-            connections: node.id === fromId ? Array.from(new Set([...node.connections, toId]))
-              : node.id === toId ? Array.from(new Set([...node.connections, fromId])) : node.connections
-          };
-        })
-      }));
-      setConnectingFromId(null);
-      setActiveId(toId);
-      setNotice("Directed node connection created.");
-      return { sourceNodeId: fromId, destinationNodeId: toId, type };
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "That connection is invalid.");
-      return null;
-    }
-  }
-
-  function removeEdge(edgeId: string) {
-    commitWorkspace((previous) => ({ ...previous, edges: removeDirectedEdge(previous.edges, edgeId) }));
-    setNotice("Connection removed.");
-  }
-  function toggleNodeHidden(id: string) {
+    const api = apiRef.current;
+    if (!api) return;
+    const liveBoard: BoardState = {
+      elements: api.getSceneElements(),
+      appState: {
+        ...workspace.board.appState,
+        viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
+      },
+      files: api.getFiles()
+    };
+    const updatedAt = Date.now();
+    const currentId = workspace.activeDrawingId;
+    lastCanvasChangeRef.current = JSON.stringify(liveBoard);
     setWorkspace((previous) => {
-      const node = previous.nodes.find((item) => item.id === id);
-      const nextActive = node && !node.hidden && previous.activeNodeId === id
-        ? (previous.nodes.find((item) => item.id !== id && !item.hidden)?.id || id) : previous.activeNodeId;
-      return { ...previous, activeNodeId: nextActive, nodes: previous.nodes.map((item) => item.id === id ? { ...item, hidden: !item.hidden } : item) };
-    });
-  }
-  function deleteNode(id: string) {
-    const node = workspaceRef.current.nodes.find((item) => item.id === id);
-    const runtimeSession = (node?.execution.metadata.runtimeSession || {}) as Record<string, unknown>;
-    if (executionToken && node?.kind === "terminal" && runtimeSession.sandboxId) void performNodeAction(id, "terminal_close").catch(() => undefined);
-    if (executionToken && node?.kind === "browser" && runtimeSession.browserSessionId) void performNodeAction(id, "browser_close").catch(() => undefined);
-    commitWorkspace((previous) => {
-      const remaining = previous.nodes.filter((item) => item.id !== id);
-      const nodes = remaining.length ? remaining : [makeSession("Start here", "chat", 180, 160)];
-      const ids = new Set(nodes.map((item) => item.id));
+      const next = { ...previous, board: liveBoard, updatedAt };
+      if (!currentId || previous.activeDrawingId !== currentId) return next;
       return {
-        ...previous,
-        nodes: nodes.map((item) => ({ ...item, connections: item.connections.filter((connected) => ids.has(connected)) })),
-        edges: removeNodeEdges(previous.edges, id),
-        activeNodeId: previous.activeNodeId === id ? nodes[0].id : previous.activeNodeId
+        ...next,
+        drawings: previous.drawings.map((drawing) => drawing.id === currentId
+          ? { ...drawing, board: liveBoard, messages: previous.messages, history: previous.history, updatedAt }
+          : drawing)
       };
     });
-    if (connectingFromId === id) setConnectingFromId(null);
-    if (inspectorNodeId === id) setInspectorNodeId(null);
-    setNotice("Node deleted. Existing board content remains on the shared canvas.");
   }
+
+  function newDrawing() {
+    flushCurrentDrawing();
+    if (busy) stopGeneration();
+    const fresh = createEmptyWorkspace();
+    setWorkspace((previous) => ({ ...fresh, drawings: previous.drawings }));
+    setPanel(workspaceMode === "chat" ? "assistant" : null);
+    setDrawingsOpen(false);
+    setNotice("New drawing ready.");
+    apiRef.current?.updateScene({
+      elements: [], appState: { viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" }, files: {}
+    });
+    lastCanvasChangeRef.current = "";
+  }
+
+  function saveDrawing() {
+    // Cancel any older debounced snapshot; this save reads the live Excalidraw scene.
+    if (persistTimer.current) {
+      window.clearTimeout(persistTimer.current);
+      persistTimer.current = null;
+    }
+    const id = workspace.activeDrawingId || crypto.randomUUID();
+    const now = Date.now();
+    const api = apiRef.current;
+    const liveBoard: BoardState = api ? {
+      elements: api.getSceneElements(),
+      appState: { ...workspace.board.appState, viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" },
+      files: api.getFiles()
+    } : workspace.board;
+    const drawing: DrawingDocument = {
+      id, title: workspace.title.trim() || "Untitled drawing",
+      createdAt: workspace.createdAt || now, updatedAt: now,
+      board: liveBoard, messages: workspace.messages, history: workspace.history
+    };
+    lastCanvasChangeRef.current = JSON.stringify(liveBoard);
+    setStatus("Saving…");
+    setWorkspace((previous) => ({
+      ...previous, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
+      drawings: [drawing, ...previous.drawings.filter((item) => item.id !== id)]
+    }));
+    setNotice("Drawing saved on this device.");
+  }
+
+  function openDrawing(id: string) {
+    if (id !== workspace.activeDrawingId) flushCurrentDrawing();
+    const drawing = workspace.drawings.find((item) => item.id === id);
+    if (!drawing) return;
+    setWorkspace((previous) => ({
+      ...previous, id: drawing.id, title: drawing.title, activeDrawingId: drawing.id,
+      createdAt: drawing.createdAt, updatedAt: drawing.updatedAt,
+      board: drawing.board, messages: drawing.messages || [], history: drawing.history || []
+    }));
+    setDrawingsOpen(false);
+    setPanel(workspaceMode === "chat" ? "assistant" : null);
+    setNotice("Drawing opened.");
+    lastCanvasChangeRef.current = "";
+  }
+
+  function beginRenameDrawing(drawing: DrawingDocument) {
+    setRenamingDrawingId(drawing.id);
+    setRenameDrawingTitle(drawing.title);
+  }
+
+  function cancelRenameDrawing() {
+    setRenamingDrawingId(null);
+    setRenameDrawingTitle("");
+  }
+
+  function commitRenameDrawing(id: string) {
+    const title = renameDrawingTitle.trim();
+    if (!title) {
+      setNotice("A drawing name cannot be empty.");
+      return;
+    }
+    const now = Date.now();
+    setWorkspace((previous) => ({
+      ...previous,
+      title: previous.activeDrawingId === id ? title : previous.title,
+      updatedAt: previous.activeDrawingId === id ? now : previous.updatedAt,
+      drawings: previous.drawings.map((drawing) => drawing.id === id
+        ? { ...drawing, title, updatedAt: now }
+        : drawing)
+    }));
+    cancelRenameDrawing();
+    setNotice("Drawing renamed.");
+  }
+
+  function deleteDrawing(id: string) {
+    if (!window.confirm("Delete this saved drawing? This cannot be undone.")) return;
+    if (id === workspace.activeDrawingId) flushCurrentDrawing();
+    setWorkspace((previous) => {
+      const drawings = previous.drawings.filter((drawing) => drawing.id !== id);
+      if (previous.activeDrawingId !== id) return { ...previous, drawings };
+      return { ...createEmptyWorkspace(), drawings };
+    });
+    setNotice("Drawing deleted.");
+  }
+
   const activateCanvasTool = useCallback((type: string) => {
     const api = apiRef.current;
     if (!api?.setActiveTool) { pendingToolRef.current = type; setNotice("Connecting to the canvas tools…"); return; }
     try {
       api.setActiveTool({ type, locked: !["selection", "hand", "eraser"].includes(type) });
-      setActiveTool(type);
-      setNotice("");
+      setActiveTool(String(api.getAppState()?.activeTool?.type || type)); setNotice("");
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not activate that canvas tool."); }
   }, []);
 
@@ -1419,55 +1163,13 @@ function App() {
     { type: "eraser", label: "Eraser", icon: "eraser" },
     { type: "hand", label: "Pan", icon: "hand" }
   ];
-  const zoom = viewTransform.zoom || 1;
-  const visibleNodes = sessions.filter((node) => !node.hidden);
-  const nodeScreenPoint = (node: Session) => ({ x: (node.x + viewTransform.scrollX + 116) * zoom, y: (node.y + viewTransform.scrollY + 70) * zoom });
-  const latestAssistantText = [...(activeSession?.messages || [])]
-    .reverse()
-    .find((message) => message.role === "assistant" && message.content !== "…" && message.content.trim())?.content || "";
-  const sirLine = voiceInterim || (
-    busy
-      ? "Give me a moment. I'm working on it."
-      : latestAssistantText
-        ? latestAssistantText.slice(0, 112)
-        : voiceActive
-          ? voiceStatus
-          : "Tap Talk and tell me what you want to create."
-  );
-
-  function beginNodeDrag(event: React.PointerEvent<HTMLDivElement>, node: Session) {
-    if ((event.target as HTMLElement).closest("button")) return;
-    dragNodeRef.current = {
-      id: node.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-      nodeX: node.x, nodeY: node.y
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  }
-
-  function moveNodeDrag(event: React.PointerEvent<HTMLDivElement>) {
-    const drag = dragNodeRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const dx = (event.clientX - drag.startX) / (viewTransform.zoom || 1);
-    const dy = (event.clientY - drag.startY) / (viewTransform.zoom || 1);
-    commitWorkspace((previous) => ({
-      ...previous,
-      nodes: previous.nodes.map((node) => node.id === drag.id
-        ? { ...node, x: Math.round(drag.nodeX + dx), y: Math.round(drag.nodeY + dy), updatedAt: Date.now() }
-        : node)
-    }));
-  }
-
-  function endNodeDrag(event: React.PointerEvent<HTMLDivElement>) {
-    if (dragNodeRef.current?.pointerId === event.pointerId) dragNodeRef.current = null;
-  }
-
   function moveSirVibes(next: { x: number; y: number }) {
     const stage = stageRef.current;
     if (!stage) return;
+    sirManuallyMovedRef.current = true;
     setSirPosition({
-      x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 190), next.x)),
-      y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 300), next.y))
+      x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 143), next.x)),
+      y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 189), next.y))
     });
   }
 
@@ -1476,8 +1178,8 @@ function App() {
     const bounds = event.currentTarget.getBoundingClientRect();
     const pointerX = event.clientX - bounds.left;
     const pointerY = event.clientY - bounds.top;
-    const nextX = Math.max(-1, Math.min(1, (pointerX - (sirPosition.x + 95)) / 150));
-    const nextY = Math.max(-1, Math.min(1, (pointerY - (sirPosition.y + 155)) / 145));
+    const nextX = Math.max(-1, Math.min(1, (pointerX - (sirPosition.x + 71.5)) / 112));
+    const nextY = Math.max(-1, Math.min(1, (pointerY - (sirPosition.y + 104)) / 110));
     setSirGaze((current) =>
       Math.abs(current.x - nextX) < .035 && Math.abs(current.y - nextY) < .035
         ? current
@@ -1486,12 +1188,31 @@ function App() {
   }
 
   function handleStagePointerLeave() {
-    if (!activeSession || !sirPosition) return;
-    const target = nodeScreenPoint(activeSession);
-    setSirGaze({
-      x: Math.max(-1, Math.min(1, (target.x - (sirPosition.x + 95)) / 160)),
-      y: Math.max(-1, Math.min(1, (target.y - (sirPosition.y + 155)) / 150))
+    setSirGaze({ x: 0, y: 0 });
+  }
+
+  function startChatDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if ((event.target as HTMLElement).closest("button")) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    chatDragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: chatPosition.x, top: chatPosition.y };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveChatDrag(event: React.PointerEvent<HTMLDivElement>) {
+    const start = chatDragRef.current;
+    const stage = stageRef.current;
+    if (!start || start.pointerId !== event.pointerId || !stage) return;
+    const panelWidth = Math.min(360, Math.max(0, stage.clientWidth - 16));
+    const panelHeight = Math.min(560, Math.max(0, stage.clientHeight - 24));
+    setChatPosition({
+      x: Math.max(8, Math.min(stage.clientWidth - panelWidth - 8, start.left + event.clientX - start.x)),
+      y: Math.max(8, Math.min(stage.clientHeight - panelHeight - 8, start.top + event.clientY - start.y))
     });
+  }
+
+  function endChatDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (chatDragRef.current?.pointerId === event.pointerId) chatDragRef.current = null;
   }
 
   function toggleSirVoice() {
@@ -1507,6 +1228,13 @@ function App() {
           <span className="brand-name">eSir<span>Vibe</span></span>
         </div>
 
+        <div className="document-title">
+          <input value={workspace.title}
+            onChange={(event) => updateCurrent((current) => ({ ...current, title: event.target.value, updatedAt: Date.now() }))}
+            aria-label="Drawing title" placeholder="Untitled drawing"/>
+          <span className="save-state"><i/> {workspace.activeDrawingId ? "Saved drawing" : "Unsaved drawing"} · {status}</span>
+        </div>
+
         <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
           <div className="tool-group">{toolItems.slice(0, 4).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
           <span className="toolbar-divider"/>
@@ -1516,23 +1244,15 @@ function App() {
         </div>
 
         <div className="header-controls">
-          <div className="node-create-wrap" ref={nodeCreateRef}>
-            <button className="new-node-trigger" type="button" onClick={() => { setNodeCreateOpen((open) => !open); setWorkspaceMenuOpen(false); setProfileOpen(false); }} aria-expanded={nodeCreateOpen}><Icon name="plus"/><span>New node</span><Icon name="chevron"/></button>
-            {nodeCreateOpen && <div className="node-create-menu" role="menu">
-              <div className="popover-kicker">CREATE A NODE</div>
-              <button role="menuitem" onClick={() => createNode("chat")}><Icon name="message"/><span><strong>Chat</strong><small>A conversation with its own context</small></span></button>
-              <button role="menuitem" onClick={() => createNode("project")}><Icon name="board"/><span><strong>Project</strong><small>Work, plan and build something</small></span></button>
-              <button role="menuitem" onClick={() => createNode("learning")}><Icon name="spark"/><span><strong>Learning</strong><small>Explore a topic and build knowledge</small></span></button>
-              <div className="node-menu-divider"/>
-              <button role="menuitem" onClick={() => createNode("terminal")}><Icon name="terminal"/><span><strong>Terminal</strong><small>{executionCapabilities?.providers?.terminal?.configured ? "E2B sandbox available" : "Requires E2B_API_KEY"}</small></span></button>
-              <button role="menuitem" onClick={() => createNode("browser")}><Icon name="globe"/><span><strong>Browser</strong><small>{executionCapabilities?.providers?.browser?.configured ? "Browserbase available" : "Requires Browserbase credentials"}</small></span></button>
-              <button role="menuitem" onClick={() => createNode("app")}><Icon name="app"/><span><strong>App · GitHub</strong><small>{executionCapabilities?.providers?.apps?.github?.configured ? "Read-only connector available" : "Requires GITHUB_TOKEN"}</small></span></button>
-              <button role="menuitem" onClick={() => void createExecutionNode("app", "gmail")}><Icon name="app"/><span><strong>App · Gmail</strong><small>Connector unavailable until configured</small></span></button>
-              <button role="menuitem" onClick={() => void createExecutionNode("app", "whatsapp")}><Icon name="app"/><span><strong>App · WhatsApp</strong><small>Connector unavailable until configured</small></span></button>
-              <button role="menuitem" onClick={() => void createExecutionNode("app", "youtube")}><Icon name="app"/><span><strong>App · YouTube</strong><small>Connector unavailable until configured</small></span></button>
-              <button role="menuitem" onClick={() => void createExecutionNode("app", "drive")}><Icon name="app"/><span><strong>App · Google Drive</strong><small>Connector unavailable until configured</small></span></button>
-              <button role="menuitem" onClick={() => void createExecutionNode("app", "canva")}><Icon name="app"/><span><strong>App · Canva</strong><small>Connector unavailable until configured</small></span></button>
-            </div>}
+          <div className="drawing-actions">
+            <button className="drawing-action new-drawing-action" type="button" onClick={newDrawing}><Icon name="plus"/><span>New drawing</span></button>
+            <button className="drawing-action" type="button" onClick={() => { setDrawingsOpen(true); setProfileOpen(false); setWorkspaceMenuOpen(false); }}><Icon name="file"/><span>Drawings</span><small>{workspace.drawings.length}</small></button>
+            <button className="drawing-action save-drawing-action" type="button" onClick={saveDrawing}><Icon name="check"/><span>Save</span></button>
+            <span className={"save-indicator " + (status === "Saving…" ? "saving" : status === "Storage full" ? "error" : "saved")}
+              role="status" aria-live="polite" title={status}>
+              <i/>
+              <span>{status === "Saving…" ? "Saving" : status === "Storage full" ? "Storage full" : "Saved"}</span>
+            </span>
           </div>
           <div className="workspace-menu-wrap" ref={workspaceMenuRef}>
             <button
@@ -1569,6 +1289,48 @@ function App() {
             )}
           </div>
 
+          <button
+            className={cameraActive ? "camera-presence-button active" : "camera-presence-button"}
+            type="button"
+            onClick={() => void (async () => {
+              let camera = cameraProviderRef.current;
+              if (!camera) {
+                const video = cameraVideoRef.current;
+                if (!video) {
+                  setNotice("The camera preview is not ready yet.");
+                  return;
+                }
+                try {
+                  const { CameraPresenceProvider: Provider } = await import("./camera");
+                  camera = new Provider(video, setFaceCount, setCameraStatus);
+                  cameraProviderRef.current = camera;
+                } catch (error) {
+                  setNotice(error instanceof Error ? error.message : "MediaPipe could not be loaded.");
+                  return;
+                }
+              }
+              if (cameraActive) {
+                await camera.stop();
+                setCameraActive(false);
+                return;
+              }
+              try {
+                setNotice("Starting MediaPipe face detection…");
+                await camera.start();
+                setCameraActive(true);
+                setNotice("");
+              } catch (error) {
+                setCameraActive(false);
+                setNotice(error instanceof Error ? error.message : "Camera permission was not granted.");
+              }
+            })()}
+            aria-pressed={cameraActive}
+            title={cameraActive ? "Turn MediaPipe face detection off" : "Turn MediaPipe face detection on"}
+          >
+            <Icon name="camera"/>
+            <span>{cameraActive ? (faceCount > 0 ? "Present" : "Camera on") : "Presence"}</span>
+          </button>
+
           <div className="mode-switch" role="group" aria-label="Workspace interaction mode">
             <button className={workspaceMode === "chat" ? "mode-option active" : "mode-option"} onClick={() => changeWorkspaceMode("chat")}>
               <Icon name="message"/> <span>Chat</span>
@@ -1594,22 +1356,17 @@ function App() {
                   <span><strong>Workspace profile</strong><small>Personal preferences</small></span>
                   <button className="close-panel" onClick={() => setProfileOpen(false)} aria-label="Close profile"><Icon name="close"/></button>
                 </div>
-                <div className="profile-tabs" role="tablist">
-                  <button className={profileTab === "settings" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("settings")}>Settings</button>
-                  <button className={profileTab === "nodes" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("nodes")}>Nodes</button>
-                </div>
-
-                {profileTab === "settings" ? (
+                
                   <div className="settings-content profile-settings">
                     <div className="settings-card">
                       <div className="settings-card-title">
                         <span className="provider-mark">O</span>
                         <div><strong>OpenRouter</strong><small>Language model provider</small></div>
-                        <span className={providerConfigured ? "connection-state online" : "connection-state"}>{providerConfigured ? "Connected" : "Not configured"}</span>
+                        <span className={providerConfigured ? "connection-state online" : "connection-state"}>{providerConfigured ? "Connected" : "Local demo"}</span>
                       </div>
                       {!providerConfigured && (
                         <div className="configuration-warning">
-                          Add <code>OPENROUTER_API_KEY</code> to the server environment, then restart or redeploy.
+                          Local demo is active. The whiteboard, Sir Vibe and built-in diagram agent work now without credentials. Add an OpenRouter key later for full AI conversations and model selection.
                         </div>
                       )}
                       <label className="setting-label" htmlFor="model-search">Find a model</label>
@@ -1624,20 +1381,6 @@ function App() {
                         {loadingModels ? "Refreshing catalogue…" : "Refresh model catalogue"}
                       </button>
                     </div>
-                    <div className="settings-card execution-settings-card">
-                      <div className="setting-section-title">NODE EXECUTION ACCESS</div>
-                      <div className="setting-row"><span>Server execution gate</span><strong>{executionCapabilities?.executionGateConfigured ? "Configured" : "Not configured"}</strong></div>
-                      <label className="setting-label" htmlFor="execution-token">Execution access token</label>
-                      <input id="execution-token" className="model-search" type="password" value={executionTokenInput}
-                        onChange={(event) => setExecutionTokenInput(event.target.value)}
-                        placeholder="Paste ESIRVIBE_EXECUTION_TOKEN"/>
-                      <button className="refresh-models" onClick={saveExecutionToken}>Save for this tab</button>
-                      <div className="model-footnote">Stored in session storage only. The same value must be set as ESIRVIBE_EXECUTION_TOKEN on the server.</div>
-                      <div className="setting-row"><span>Terminal · E2B</span><strong>{executionCapabilities?.providers?.terminal?.configured ? "Configured" : "Missing key"}</strong></div>
-                      <div className="setting-row"><span>Browser · Browserbase</span><strong>{executionCapabilities?.providers?.browser?.configured ? "Configured" : "Missing keys"}</strong></div>
-                      <div className="setting-row"><span>GitHub connector</span><strong>{executionCapabilities?.providers?.apps?.github?.configured ? "Connected" : "Not configured"}</strong></div>
-                      <p className="privacy-description">Provider keys remain on the server. Unsupported apps are displayed as unavailable and are never simulated.</p>
-                    </div>
                     <div className="settings-card">
                       <div className="setting-section-title">WORKSPACE</div>
                       <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
@@ -1649,32 +1392,7 @@ function App() {
                       <p className="privacy-description">Your OpenRouter key stays on the server. Board content and messages are sent to the selected model when you use AI. Sessions stay in this browser.</p>
                     </div>
                   </div>
-                ) : (
-                  <div className="sessions-content profile-sessions">
-                    <div className="node-manager-intro">Conversation threads and real Terminal, Browser and App sessions share this canvas.</div>
-                    <div className="node-manager-actions">
-                      <button className="new-session-button" onClick={() => createNode("chat")}><Icon name="plus"/> Chat</button>
-                      <button className="new-session-button" onClick={() => createNode("project")}><Icon name="plus"/> Project</button>
-                      <button className="new-session-button" onClick={() => createNode("learning")}><Icon name="plus"/> Learning</button>
-                      <button className="new-session-button" onClick={() => createNode("terminal")}><Icon name="plus"/> Terminal</button>
-                      <button className="new-session-button" onClick={() => createNode("browser")}><Icon name="plus"/> Browser</button>
-                      <button className="new-session-button" onClick={() => createNode("app")}><Icon name="plus"/> App</button>
-                    </div>
-                    <div className="section-caption">ALL NODES · {sessions.length}</div>
-                    <div className="session-list">
-                      {sessions.slice().sort((x, y) => y.updatedAt - x.updatedAt).map((node) => (
-                        <div key={node.id} className={(node.id === activeId ? "session-card selected" : "session-card") + (node.hidden ? " node-hidden" : "")}>
-                          <button className="session-select" onClick={() => { if (node.hidden) toggleNodeHidden(node.id); selectNode(node.id); setProfileOpen(false); }}>
-                            <span className="session-icon"><Icon name={node.kind === "learning" ? "spark" : node.kind === "project" ? "board" : "message"}/></span>
-                            <span className="session-meta"><strong>{node.title}</strong><small>{node.kind.toUpperCase()} · {node.messages.length} messages · {node.hidden ? "Hidden" : "Visible"}{node.groupId ? " · Grouped" : ""}</small></span>
-                          </button>
-                          <button className="session-delete" title={node.hidden ? "Show node" : "Hide node"} onClick={() => toggleNodeHidden(node.id)}><Icon name={node.hidden ? "eye" : "eyeOff"}/></button>
-                          <button className="session-delete" title="Delete node" onClick={() => deleteNode(node.id)}><Icon name="trash"/></button>
-                        </div>
-                      ))}
-                    </div>
-                    <p className="storage-note">Nodes and their conversations are saved locally. The whiteboard itself is shared by every node.</p>
-                  </div>                )}
+
               </div>
             )}
           </div>
@@ -1719,61 +1437,23 @@ function App() {
             />
           </div>
 
-          <div className="semantic-node-overlay" aria-label="Semantic workspace nodes">
-            <svg className="semantic-node-edges" aria-label="Directed node connections">
-              <defs>
-                <marker id="node-edge-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
-                  <path d="M0 0 L6 3 L0 6 Z" fill="#8176c4"/>
-                </marker>
-              </defs>
-              {workspace.edges
-                .filter((edge) => visibleNodes.some((node) => node.id === edge.sourceNodeId) && visibleNodes.some((node) => node.id === edge.destinationNodeId))
-                .map((edge) => {
-                  const source = visibleNodes.find((node) => node.id === edge.sourceNodeId);
-                  const target = visibleNodes.find((node) => node.id === edge.destinationNodeId);
-                  if (!source || !target) return null;
-                  const p1 = nodeScreenPoint(source), p2 = nodeScreenPoint(target);
-                  return <line key={edge.id} className={"node-edge edge-" + edge.type}
-                    x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y}
-                    markerEnd="url(#node-edge-arrow)"
-                    onClick={(event) => { event.stopPropagation(); removeEdge(edge.id); }}/>;
-                })}
-            </svg>
-            {visibleNodes.map((node) => <article key={node.id}
-              className={"semantic-node" + (node.id === activeId ? " selected" : "") + (connectingFromId === node.id ? " connecting" : "") + (["terminal","browser","app"].includes(node.kind) ? " execution-node" : "")}
-              style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, width: node.width || 232, transform: `scale(${zoom})` }}
-              onClick={() => selectNode(node.id)} role="button" tabIndex={0}
-              aria-label={`Open ${node.kind} node ${node.title}`}
-              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(node.id); } }}>
-              <div className="semantic-node-head node-drag-handle"
-                onPointerDown={(event) => beginNodeDrag(event, node)}
-                onPointerMove={moveNodeDrag}
-                onPointerUp={endNodeDrag}
-                onPointerCancel={endNodeDrag}>
-                <span className={"semantic-node-kind kind-" + node.kind}>{node.kind.toUpperCase()}</span>
-                {["terminal","browser","app"].includes(node.kind) && <span className={"node-status-pill state-" + node.execution.status}>{node.execution.status}</span>}
-                {node.groupId && <span className="semantic-node-group">GROUP</span>}
-                <span className="semantic-node-spacer"/>
-                <button title="Hide node" aria-label="Hide node" onClick={(event) => { event.stopPropagation(); toggleNodeHidden(node.id); }}><Icon name="eyeOff"/></button>
-                <button title="Delete node" aria-label="Delete node" onClick={(event) => { event.stopPropagation(); deleteNode(node.id); }}><Icon name="trash"/></button>
-              </div>
-              <strong className="semantic-node-title">{node.title}</strong>
-              <span className="semantic-node-meta">
-                {["terminal","browser","app"].includes(node.kind) ? (node.execution.provider || "provider not configured") : node.messages.length + " messages"}
-              </span>
-              {node.execution.error && <span className="semantic-node-error" title={node.execution.error}>{node.execution.error}</span>}
-              <div className="semantic-node-foot"><span>{node.id === activeId ? "ACTIVE" : "OPEN NODE"}</span>
-                <button onClick={(event) => { event.stopPropagation(); if (connectingFromId === node.id) setConnectingFromId(null); else { setConnectingFromId(node.id); setNotice("Choose a destination node to create a directed connection."); } }}>{connectingFromId === node.id ? "Cancel" : "Connect"}</button>
-                {["terminal","browser","app"].includes(node.kind) && <button onClick={(event) => { event.stopPropagation(); selectNode(node.id); }}>Inspect</button>}
-              </div>
-              <button className="node-port node-port-in" title="Connect incoming dependency" onClick={(event) => { event.stopPropagation(); if (connectingFromId) connectNodes(connectingFromId, node.id, "dependency"); else setNotice("Select Connect on a source node first."); }}>IN</button>
-              <button className="node-port node-port-out" title="Create outgoing dependency" onClick={(event) => { event.stopPropagation(); setConnectingFromId(node.id); setNotice("Choose the destination node or its IN handle."); }}>OUT</button>
-            </article>)}
-          </div>
+          <video
+            ref={cameraVideoRef}
+            className={cameraActive ? "presence-camera-preview visible" : "presence-camera-preview"}
+            autoPlay
+            muted
+            playsInline
+            aria-label="Local camera preview for MediaPipe face detection"
+          />
+          {cameraActive && (
+            <div className="presence-camera-status">
+              <span className="context-dot"/>
+              {faceCount > 0 ? (faceCount === 1 ? "Face detected" : faceCount + " faces detected") : cameraStatus}
+            </div>
+          )}
 
           <SirVibes
             mood={sirMood}
-            line={sirLine}
             voiceActive={voiceActive}
             voiceLevel={sirMouthLevel}
             gaze={sirGaze}
@@ -1782,30 +1462,9 @@ function App() {
             onTalkToggle={toggleSirVoice}
           />
 
-          <div className="board-context">
-            <span className="context-dot"/>
-            <span>ONE CONTINUOUS WORKSPACE</span>
-            <span className="context-divider">/</span>
-            <span>{sessions.length} nodes · {workspace.board.elements.length} objects · {status}</span>
+          <div className="board-context" aria-label="Current drawing name">
+            {workspace.title.trim() || "Untitled drawing"}
           </div>
-
-          {workspaceMode === "chat" && (
-            <form className="quick-prompt" onSubmit={submitPrompt}>
-              <div className="prompt-mark"><Icon name="spark"/></div>
-              <input
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                placeholder="Ask AI to explain, draw, organise or brainstorm…"
-                aria-label="Ask the AI assistant"
-                disabled={busy}
-              />
-              {busy ? (
-                <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
-              ) : (
-                <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
-              )}
-            </form>
-          )}
 
           {workspaceMode === "voice" && (
             <div className="voice-dock">
@@ -1820,51 +1479,130 @@ function App() {
             </div>
           )}
 
+          {panel === "assistant" && workspaceMode === "chat" && (
+            <aside className="side-panel floating-chat-card" style={{ left: chatPosition.x, top: chatPosition.y }}>
+              <div className="side-panel-header chat-card-drag-handle"
+                onPointerDown={startChatDrag} onPointerMove={moveChatDrag}
+                onPointerUp={endChatDrag} onPointerCancel={endChatDrag}>
+                <div>
+                  <div className="panel-kicker">YOUR VISUAL LEARNING COMPANION</div>
+                  <h2>Chat with Sir Vibe</h2>
+                </div>
+                <button className="close-panel" onPointerDown={(event) => event.stopPropagation()}
+                  onClick={() => setPanel(null)} aria-label="Close chat panel"><Icon name="close"/></button>
+              </div>
+              <div className="chat-feed">
+                {(workspace.messages || []).length === 0 && (
+                  <div className="empty-chat">
+                    <span className="empty-icon"><Icon name="board"/></span>
+                    <strong>Think out loud.</strong>
+                    <p>Ask a question, work through a maths problem, or ask Sir Vibe to draw an explanation on the canvas.</p>
+                    <div className="suggestion-list">
+                      <button type="button" onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant <Icon name="arrow"/></button>
+                      <button type="button" onClick={() => setDraft("Teach me the quadratic formula step by step and draw the working.")}>Work through a maths problem <Icon name="arrow"/></button>
+                      <button type="button" onClick={() => setDraft("Explain photosynthesis with a labelled diagram.")}>Explain a topic visually <Icon name="arrow"/></button>
+                    </div>
+                  </div>
+                )}
+                {(workspace.messages || []).map((message: DisplayMessage, index: number) => (
+                  <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
+                    <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
+                    <div className="message-text">{message.content}</div>
+                  </div>
+                ))}
+                {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
+                <div ref={messagesEndRef}/>
+              </div>
+              <form className="quick-prompt chat-card-composer" onSubmit={submitPrompt}>
+                <div className="prompt-mark"><Icon name="spark"/></div>
+                <input value={draft} onChange={(event) => setDraft(event.target.value)}
+                  placeholder="Ask, solve, explain or draw…" aria-label="Ask Sir Vibe" disabled={busy}/>
+                {busy ? (
+                  <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
+                ) : (
+                  <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
+                )}
+              </form>
+            </aside>
+          )}
+
           {notice && <div className="toast-notice" role="status">{notice}</div>}
         </div>
 
-        {inspectorNode && ["terminal","browser","app"].includes(inspectorNode.kind) && (
-          <ExecutionNodeInspector
-            node={inspectorNode}
-            onClose={() => setInspectorNodeId(null)}
-            onAction={(action, args) => performNodeAction(inspectorNode.id, action, args || {})}
-          />
-        )}
 
-        {panel === "assistant" && workspaceMode === "chat" && (
-          <aside className="side-panel">
-            <div className="side-panel-header">
-              <div>
-                <div className="panel-kicker">YOUR CONVERSATION</div>
-                <h2>Chat</h2>
-              </div>
-              <button className="close-panel" onClick={() => setPanel(null)} aria-label="Close chat panel"><Icon name="close"/></button>
-            </div>
-            <div className="chat-feed">
-              {(activeSession?.messages || []).length === 0 && (
-                <div className="empty-chat">
-                  <span className="empty-icon"><Icon name="board"/></span>
-                  <strong>Think out loud.</strong>
-                  <p>I can map ideas, create flowcharts, explain concepts and organise your thinking visually.</p>
-                  <div className="suggestion-list">
-                    <button onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant flowchart <Icon name="arrow"/></button>
-                    <button onClick={() => setDraft("Teach me the basics of machine learning using a visual diagram.")}>Teach me with a diagram <Icon name="arrow"/></button>
-                    <button onClick={() => setDraft("Help me organise my next project into clear steps.")}>Plan a project <Icon name="arrow"/></button>
-                  </div>
-                </div>
-              )}
-              {(activeSession?.messages || []).map((message: DisplayMessage, index: number) => (
-                <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
-                  <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
-                  <div className="message-text">{message.content}</div>
-                </div>
-              ))}
-              {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
-              <div ref={messagesEndRef}/>
-            </div>
-          </aside>
-        )}
       </section>
+      {drawingsOpen && (
+        <div className="drawings-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDrawingsOpen(false); }}>
+          <section className="drawings-modal" role="dialog" aria-modal="true" aria-labelledby="drawings-modal-title">
+            <header className="drawings-modal-header">
+              <div>
+                <span className="panel-kicker">YOUR WORKSPACE</span>
+                <h2 id="drawings-modal-title">Saved drawings</h2>
+                <p>Open a drawing to continue working. Changes are saved automatically once a drawing is saved.</p>
+              </div>
+              <button className="close-panel" onClick={() => setDrawingsOpen(false)} aria-label="Close saved drawings"><Icon name="close"/></button>
+            </header>
+            <div className="drawings-modal-actions">
+              <button className="new-drawing-action" onClick={newDrawing}><Icon name="plus"/> New drawing</button>
+              <span>{workspace.drawings.length} saved {workspace.drawings.length === 1 ? "drawing" : "drawings"}</span>
+            </div>
+            <div className="drawings-list">
+              {workspace.drawings.length === 0 ? (
+                <div className="drawings-empty">
+                  <span className="empty-icon"><Icon name="file"/></span>
+                  <strong>No saved drawings yet</strong>
+                  <p>Create something on the canvas, then press Save to keep it here.</p>
+                </div>
+              ) : workspace.drawings.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((drawing) => {
+                const isRenaming = renamingDrawingId === drawing.id;
+                return (
+                  <article className={"drawing-card" + (drawing.id === workspace.activeDrawingId ? " active" : "")} key={drawing.id}>
+                    <div className="drawing-card-open">
+                      <span className="drawing-card-icon"><Icon name="board"/></span>
+                      <span className="drawing-card-copy">
+                        {isRenaming ? (
+                          <input className="drawing-rename-input" value={renameDrawingTitle}
+                            onChange={(event) => setRenameDrawingTitle(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") { event.preventDefault(); commitRenameDrawing(drawing.id); }
+                              if (event.key === "Escape") cancelRenameDrawing();
+                            }}
+                            aria-label="New drawing name" autoFocus/>
+                        ) : (
+                          <button className="drawing-title-open" onClick={() => openDrawing(drawing.id)}>
+                            {drawing.title || "Untitled drawing"}
+                          </button>
+                        )}
+                        <small>{drawing.board?.elements?.length || 0} objects · Edited {new Date(drawing.updatedAt).toLocaleString()}</small>
+                      </span>
+                      {!isRenaming && (
+                        <button className="drawing-open-label" onClick={() => openDrawing(drawing.id)}>
+                          {drawing.id === workspace.activeDrawingId ? "OPEN" : "OPEN DRAWING"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="drawing-card-actions">
+                      {isRenaming ? (
+                        <>
+                          <button className="drawing-rename-save" onClick={() => commitRenameDrawing(drawing.id)}
+                            aria-label="Save drawing name" title="Save name"><Icon name="check"/></button>
+                          <button className="drawing-rename-cancel" onClick={cancelRenameDrawing}
+                            aria-label="Cancel rename" title="Cancel"><Icon name="close"/></button>
+                        </>
+                      ) : (
+                        <button className="drawing-rename" onClick={() => beginRenameDrawing(drawing)}
+                          aria-label={"Rename " + drawing.title} title="Rename drawing"><Icon name="pen"/></button>
+                      )}
+                      <button className="drawing-delete" onClick={() => deleteDrawing(drawing.id)}
+                        aria-label={"Delete " + drawing.title} title="Delete drawing"><Icon name="trash"/></button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
