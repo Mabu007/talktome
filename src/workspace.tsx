@@ -45,6 +45,8 @@ type ToolCall = { id: string; name: string; arguments: string };
 const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
 const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
+const SIRVIBE_SETUP_KEY = "esirvibe.sirvibe.setup.v1";
+const AUDIO_REPLIES_KEY = "esirvibe.audio-replies.v1";
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
 
@@ -184,6 +186,9 @@ function Icon({ name }: { name: string }) {
     message: <><path d="M21 11.5a8.4 8.4 0 0 1-9 8.5 9.4 9.4 0 0 1-4-.9L3 21l1.9-4.4A8.2 8.2 0 0 1 3 11.5 8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5Z"/><path d="M8 12h8M8 8h5"/></>,
     plus: <><path d="M12 5v14M5 12h14"/></>,
     download: <><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 19v2h16v-2"/></>,
+    image: <><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/></>,
+    volume: <><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></>,
+    volumeOff: <><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="m16 9 5 6m0-6-5 6"/></>,
     chevron: <path d="m6 9 6 6 6-6"/>,
     close: <><path d="m6 6 12 12M18 6 6 18"/></>,
     send: <><path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/></>,
@@ -523,6 +528,17 @@ function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
   const [llmConfigured, setLlmConfigured] = useState(false);
   const [sttConfigured, setSttConfigured] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(() => {
+    try { return localStorage.getItem(SIRVIBE_SETUP_KEY) !== "complete"; } catch { return true; }
+  });
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupProgress, setSetupProgress] = useState(0);
+  const [setupMessage, setSetupMessage] = useState("Prepare the on-device voice models.");
+  const [setupError, setSetupError] = useState("");
+  const [audioRepliesEnabled, setAudioRepliesEnabled] = useState(() => {
+    try { return localStorage.getItem(AUDIO_REPLIES_KEY) !== "off"; } catch { return true; }
+  });
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [panel, setPanel] = useState<"assistant" | null>(null);
   const [draft, setDraft] = useState("");
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("voice");
@@ -570,6 +586,7 @@ function App() {
   const chatDragRef = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const pendingToolRef = useRef<string | null>(null);
   const voiceControllerRef = useRef<VoiceInputController | null>(null);
   const voiceQueueRef = useRef<string[]>([]);
@@ -663,6 +680,10 @@ function App() {
   }, []);
 
   useEffect(() => {
+    try { localStorage.setItem(AUDIO_REPLIES_KEY, audioRepliesEnabled ? "on" : "off"); } catch { /* Optional preference. */ }
+  }, [audioRepliesEnabled]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(BACKGROUND_KEY, backgroundMode);
     } catch {
@@ -709,11 +730,13 @@ function App() {
       const target = event.target as Node;
       if (!workspaceMenuRef.current?.contains(target)) setWorkspaceMenuOpen(false);
       if (!profileMenuRef.current?.contains(target)) setProfileOpen(false);
+      if (!toolsMenuRef.current?.contains(target)) setToolsMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setWorkspaceMenuOpen(false);
         setProfileOpen(false);
+        setToolsMenuOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -837,7 +860,7 @@ function App() {
     updateCurrent((current) => ({ ...current, messages: [...current.messages, { role: "assistant", content: text }], updatedAt: Date.now() }));
   };
 
-  async function ensurePhonon(): Promise<PhononTtsEngine> {
+  async function ensurePhonon(onSetupProgress?: (progress: number, cached: boolean) => void): Promise<PhononTtsEngine> {
     if (phononRef.current) return phononRef.current;
     if (phononLoadingRef.current) return phononLoadingRef.current;
 
@@ -847,12 +870,15 @@ function App() {
         model: "hf://gradium/phonon-31m-en",
         lang: "en",
         quant: "q8",
+        cache: true,
         device: "auto",
         threads: "auto",
         onProgress: ({ loaded, total, cached }) => {
-          if (!voiceActiveRef.current) return;
+          const progress = typeof total === "number" && total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : (cached ? 100 : 0);
+          onSetupProgress?.(progress, Boolean(cached));
+          if (!voiceActiveRef.current && !onSetupProgress) return;
           if (cached) setVoiceStatus("Preparing Phonon voice · using cache");
-          else if (typeof total === "number" && total > 0) setVoiceStatus("Loading Phonon voice · " + Math.round((loaded / total) * 100) + "%");
+          else if (typeof total === "number" && total > 0) setVoiceStatus("Loading Phonon voice · " + progress + "%");
         }
       });
       phononRef.current = engine;
@@ -914,7 +940,7 @@ function App() {
     await speech.done;
   }
 
-  async function speakWithBrowserFallback(text: string): Promise<void> {
+  async function speakWithBrowserFallback(text: string, signal: AbortSignal): Promise<void> {
     const synthesis = window.speechSynthesis;
     if (!synthesis) throw new Error("Phonon could not start and browser speech synthesis is unavailable.");
     synthesis.cancel();
@@ -922,20 +948,28 @@ function App() {
     const preferredVoice = availableVoices.find((item) => item.lang.toLowerCase() === "en-za") ||
       availableVoices.find((item) => item.lang.toLowerCase().startsWith("en-"));
     for (const chunk of splitSpeechText(text)) {
-      if (!voiceActiveRef.current) break;
+      if (signal.aborted) break;
       await new Promise<void>((resolve, reject) => {
         const utterance = new SpeechSynthesisUtterance(chunk);
+        const finish = () => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        };
+        const abort = () => { synthesis.cancel(); finish(); };
         utterance.lang = "en-ZA";
         utterance.rate = 1;
         utterance.pitch = 1;
         if (preferredVoice) utterance.voice = preferredVoice;
         utterance.onstart = () => setSirMood("speaking");
-        utterance.onend = () => resolve();
+        utterance.onend = finish;
         utterance.onerror = (event) => {
+          signal.removeEventListener("abort", abort);
           if (event.error === "canceled" || event.error === "interrupted") resolve();
           else reject(new Error("Browser speech playback failed: " + event.error));
         };
-        synthesis.speak(utterance);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+        else synthesis.speak(utterance);
       });
     }
   }
@@ -946,7 +980,9 @@ function App() {
     const controller = new AbortController();
     speechAbortRef.current?.abort();
     speechAbortRef.current = controller;
-    voice?.setMuted(true);
+    const microphoneWasActive = voiceActiveRef.current;
+    if (microphoneWasActive) voice?.setMuted(true);
+    voice?.setPlaybackActive(true);
     window.speechSynthesis?.cancel();
 
     try {
@@ -960,14 +996,15 @@ function App() {
       if (audioContext && audioContext.state !== "closed") void audioContext.close();
       setVoiceStatus("Phonon unavailable · using browser voice");
       try {
-        await speakWithBrowserFallback(text);
+        await speakWithBrowserFallback(text, controller.signal);
       } catch (fallbackError) {
         throw new Error(fallbackError instanceof Error ? fallbackError.message
           : error instanceof Error ? error.message : "Speech output failed.");
       }
     } finally {
       if (speechAbortRef.current === controller) speechAbortRef.current = null;
-      if (voiceActiveRef.current && !controller.signal.aborted) {
+      voice?.setPlaybackActive(false);
+      if (microphoneWasActive && voiceActiveRef.current && !controller.signal.aborted) {
         voice?.setMuted(false);
         setVoiceStatus("Listening · speak naturally");
       }
@@ -978,9 +1015,13 @@ function App() {
     const prompt = rawPrompt.trim();
     if (!prompt || busyRef.current) return;
     const api = apiRef.current;
-    if (!api) {
-      setNotice("The whiteboard is still loading. Try again in a moment.");
-      return;
+    const shouldSpeak = fromVoice ? voiceActiveRef.current : audioRepliesEnabled;
+    if (shouldSpeak) {
+      try {
+        const audioContext = speechContextRef.current || new AudioContext({ sampleRate: 24000 });
+        speechContextRef.current = audioContext;
+        if (audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
+      } catch { /* Browser speech synthesis remains available as a fallback. */ }
     }
     if (!fromVoice) setDraft("");
     if (!fromVoice && workspaceMode === "chat") setPanel("assistant");
@@ -1018,7 +1059,9 @@ function App() {
     let spokenReply = "";
     try {
       if (!llmConfiguredRef.current) {
-        spokenReply = runLocalDemoAgent(prompt, api);
+        spokenReply = api
+          ? runLocalDemoAgent(prompt, api)
+          : "I’m ready to help. The whiteboard is still connecting, but we can start with the conversation. What would you like to work on?";
         history.push({ role: "assistant", content: spokenReply });
         updateCurrent((session) => ({
           ...session,
@@ -1032,7 +1075,7 @@ function App() {
         setNotice("Local demo mode · no API keys required");
         completed = true;
 
-        if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
+        if (shouldSpeak && spokenReply.trim()) {
           try {
             await speakVoiceReply(spokenReply);
           } catch (error) {
@@ -1106,7 +1149,9 @@ function App() {
           setNotice("Working on the whiteboard: " + call.name.replaceAll("_", " ") + "…");
           let result: unknown;
           try {
-            result = executeCanvasTool(api, call);
+            result = api
+              ? executeCanvasTool(api, call)
+              : { error: "The whiteboard is still connecting. Try the canvas action again in a moment." };
           } catch (error) {
             result = { error: error instanceof Error ? error.message : "Canvas operation failed." };
           }
@@ -1134,13 +1179,19 @@ function App() {
         if (responseText) {
           history.push({ role: "assistant", content: responseText });
           spokenReply = responseText;
-          addActivityMessage(responseText);
+          updateCurrent((session) => {
+            const next = [...session.messages];
+            const last = next[next.length - 1];
+            if (last?.role === "assistant" && last.content === "…") next[next.length - 1] = { role: "assistant", content: responseText };
+            else next.push({ role: "assistant", content: responseText });
+            return { ...session, messages: next, updatedAt: Date.now() };
+          });
         }
       }
       updateCurrent((session) => ({ ...session, history, updatedAt: Date.now() }));
       setNotice("");
 
-      if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
+      if (shouldSpeak && spokenReply.trim()) {
         try {
           await speakVoiceReply(spokenReply);
         } catch (error) {
@@ -1158,9 +1209,13 @@ function App() {
         setSirMood("confused");
         updateCurrent((session) => ({
           ...session,
-          messages: session.messages.filter((item, index) =>
-            !(index === session.messages.length - 1 && item.role === "assistant" && item.content === "…")
-          )
+          messages: [
+            ...session.messages.filter((item, index) =>
+              !(index === session.messages.length - 1 && item.role === "assistant" && item.content === "…")
+            ),
+            { role: "assistant", content: "I ran into a problem: " + message }
+          ],
+          updatedAt: Date.now()
         }));
       }
     } finally {
@@ -1217,6 +1272,45 @@ function App() {
     }));
     setDraft("");
     setNotice("");
+  }
+
+  async function prepareSirVibe() {
+    if (setupBusy) return;
+    setSetupBusy(true);
+    setSetupProgress(0);
+    setSetupError("");
+    setSetupMessage("Preparing on-device speech recognition…");
+    try {
+      const voice = voiceControllerRef.current;
+      if (!voice) throw new Error("Voice services are still starting. Close this window and try again.");
+      await voice.prepare((progress) => {
+        setSetupProgress(Math.round(progress * 0.55));
+        setSetupMessage(progress >= 100 ? "Speech recognition downloaded" : "Downloading Moonshine speech model · " + progress + "%");
+      });
+
+      setSetupMessage("Preparing Sir Vibe’s voice…");
+      await ensurePhonon((progress, cached) => {
+        setSetupProgress(55 + Math.round(progress * 0.35));
+        setSetupMessage(cached ? "Voice model is already cached" : "Downloading voice model · " + progress + "%");
+      });
+
+      setSetupMessage("Preparing visual presence model…");
+      const { CameraPresenceProvider: Provider } = await import("./camera");
+      await Provider.prepareAssets((progress) => {
+        setSetupProgress(90 + Math.round(progress * 0.1));
+        setSetupMessage(progress >= 100 ? "Visual presence model downloaded" : "Downloading presence model · " + progress + "%");
+      });
+
+      try { localStorage.setItem(SIRVIBE_SETUP_KEY, "complete"); } catch { /* Setup can still be used in this session. */ }
+      setSetupProgress(100);
+      setSetupMessage("Sir Vibe is ready.");
+      setSetupOpen(false);
+      setNotice("Sir Vibe is ready. Your local voice models are prepared.");
+    } catch (error) {
+      setSetupError(error instanceof Error ? error.message : "Setup could not finish. Please try again.");
+    } finally {
+      setSetupBusy(false);
+    }
   }
 
   async function startVoice() {
@@ -1305,6 +1399,14 @@ function App() {
     if (speechContext && speechContext.state !== "closed") void speechContext.close();
     voiceQueueRef.current = [];
     if (voiceActiveRef.current) voiceControllerRef.current?.setMuted(false);
+    updateCurrent((session) => {
+      const messages = [...session.messages];
+      const last = messages[messages.length - 1];
+      if (last?.role === "assistant" && last.content === "…") {
+        messages[messages.length - 1] = { role: "assistant", content: "Response stopped." };
+      }
+      return { ...session, messages, updatedAt: Date.now() };
+    });
     setBusy(false);
     busyRef.current = false;
     setNotice("Stopped.");
@@ -1467,6 +1569,8 @@ function App() {
     { type: "line", label: "Line", icon: "line" },
     { type: "freedraw", label: "Draw", icon: "pen" },
     { type: "text", label: "Text", icon: "text" },
+    { type: "image", label: "Insert image", icon: "image" },
+    { type: "frame", label: "Frame", icon: "square" },
     { type: "eraser", label: "Eraser", icon: "eraser" },
     { type: "hand", label: "Pan", icon: "hand" }
   ];
@@ -1535,24 +1639,36 @@ function App() {
           <span className="brand-name">eSir<span>Vibe</span></span>
         </div>
 
-        <div className="document-title">
-          <input value={workspace.title}
-            onChange={(event) => updateCurrent((current) => ({ ...current, title: event.target.value, updatedAt: Date.now() }))}
-            onBlur={() => {
-              const title = workspace.title.trim() || "Untitled drawing";
-              if (title !== workspace.title) updateCurrent((current) => ({ ...current, title, updatedAt: Date.now() }));
-            }}
-            onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
-            aria-label="Drawing name — edit to rename" placeholder="Untitled drawing"/>
-          <span className="save-state"><i/> Drawing name</span>
-        </div>
-
-        <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
-          <div className="tool-group">{toolItems.slice(0, 4).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
-          <span className="toolbar-divider"/>
-          <div className="tool-group">{toolItems.slice(4, 8).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
-          <span className="toolbar-divider"/>
-          <div className="tool-group">{toolItems.slice(8).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
+        <div className="header-toolbox" ref={toolsMenuRef}>
+          <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
+            {toolItems.map((tool) => (
+              <button key={tool.type} type="button"
+                className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"}
+                title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type}
+                onClick={() => { activateCanvasTool(tool.type); setToolsMenuOpen(false); }}>
+                <Icon name={tool.icon}/>
+              </button>
+            ))}
+          </div>
+          <button className={toolsMenuOpen ? "tools-menu-toggle active" : "tools-menu-toggle"}
+            type="button" onClick={() => setToolsMenuOpen((open) => !open)}
+            aria-expanded={toolsMenuOpen} aria-haspopup="true">
+            <Icon name="grid"/> <span>Tools</span> <Icon name="chevron"/>
+          </button>
+          {toolsMenuOpen && (
+            <div className="tools-menu-popover" role="menu" aria-label="All whiteboard tools">
+              <div className="popover-kicker">WHITEBOARD TOOLS</div>
+              <div className="tools-menu-grid">
+                {toolItems.map((tool) => (
+                  <button key={tool.type} type="button"
+                    className={activeTool === tool.type ? "tools-menu-item active" : "tools-menu-item"}
+                    role="menuitem" onClick={() => { activateCanvasTool(tool.type); setToolsMenuOpen(false); }}>
+                    <Icon name={tool.icon}/><span>{tool.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="header-controls">
@@ -1683,6 +1799,13 @@ function App() {
                       <div className="setting-row"><span>Autosave</span><strong>After you pause · this browser</strong></div>
                     </div>
                     <div className="settings-card">
+                      <div className="setting-section-title">LOCAL MODELS</div>
+                      <p className="privacy-description">Prepare or refresh the speech, voice and visual-presence models stored in this browser.</p>
+                      <button type="button" className="setup-again-button" onClick={() => { setProfileOpen(false); setSetupOpen(true); setSetupError(""); }}>
+                        <Icon name="download"/> Prepare local models
+                      </button>
+                    </div>
+                    <div className="settings-card">
                       <div className="setting-section-title">PRIVACY</div>
                       <p className="privacy-description">Model credentials stay on the server. Phonon voice output runs on this device after its first model download. Drawings and chats are saved in this browser.</p>
                     </div>
@@ -1719,7 +1842,7 @@ function App() {
                   saveAsImage: false,
                   toggleTheme: false
                 },
-                tools: { image: false }
+                tools: { image: true }
               }}
               initialData={{
                 elements: workspace.board.elements || [],
@@ -1817,7 +1940,16 @@ function App() {
                       <span>ACTIVE CONVERSATION</span>
                       <strong>{workspace.chats.find((chat) => chat.id === workspace.activeChatId)?.title || "New chat"}</strong>
                     </div>
-                    <small>{workspace.messages.length} {workspace.messages.length === 1 ? "message" : "messages"}</small>
+                    <div className="chat-heading-actions">
+                      <small>{workspace.messages.length} {workspace.messages.length === 1 ? "message" : "messages"}</small>
+                      <button type="button" className={audioRepliesEnabled ? "chat-audio-toggle active" : "chat-audio-toggle"}
+                        onClick={() => setAudioRepliesEnabled((enabled) => !enabled)}
+                        aria-pressed={audioRepliesEnabled}
+                        title={audioRepliesEnabled ? "Turn spoken replies off" : "Turn spoken replies on"}>
+                        <Icon name={audioRepliesEnabled ? "volume" : "volumeOff"}/>
+                        <span>{audioRepliesEnabled ? "Voice on" : "Voice off"}</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="chat-feed">
                     {(workspace.messages || []).length === 0 && (
@@ -1930,6 +2062,56 @@ function App() {
                 );
               })}
             </div>
+          </section>
+        </div>
+      )}
+
+      {setupOpen && (
+        <div className="sirvibe-setup-backdrop" role="presentation">
+          <section className="sirvibe-setup-modal" role="dialog" aria-modal="true" aria-labelledby="sirvibe-setup-title">
+            <div className="sirvibe-setup-brand">
+              <span className="sirvibe-setup-mark">e</span>
+              <span>eSir<span>Vibe</span></span>
+            </div>
+            <div className="sirvibe-setup-kicker">FIRST-TIME SETUP</div>
+            <h2 id="sirvibe-setup-title">Set up Sir Vibe</h2>
+            <p className="sirvibe-setup-description">
+              Prepare the local voice and presence models once. They are stored in this browser so Sir Vibe can listen and speak without repeatedly downloading them.
+            </p>
+            <div className="sirvibe-setup-steps">
+              <div className="sirvibe-setup-step">
+                <span className="setup-step-icon"><Icon name="mic"/></span>
+                <span><strong>Speech recognition</strong><small>MediaPipe + Moonshine Tiny · about 30 MB · English</small></span>
+                <i/>
+              </div>
+              <div className="sirvibe-setup-step">
+                <span className="setup-step-icon"><Icon name="volume"/></span>
+                <span><strong>Sir Vibe’s voice</strong><small>Phonon 31M · downloaded and played locally</small></span>
+                <i/>
+              </div>
+              <div className="sirvibe-setup-step">
+                <span className="setup-step-icon"><Icon name="camera"/></span>
+                <span><strong>Visual presence</strong><small>MediaPipe face detection · optional camera use</small></span>
+                <i/>
+              </div>
+            </div>
+            {setupBusy && (
+              <div className="sirvibe-setup-progress" aria-live="polite">
+                <div className="setup-progress-label"><span>{setupMessage}</span><strong>{setupProgress}%</strong></div>
+                <div className="setup-progress-track"><span style={{ width: setupProgress + "%" }}/></div>
+              </div>
+            )}
+            {setupError && <p className="sirvibe-setup-error" role="alert">{setupError}</p>}
+            <button type="button" className="sirvibe-setup-start" onClick={() => void prepareSirVibe()} disabled={setupBusy}>
+              {setupBusy ? "Preparing Sir Vibe…" : setupError ? "Retry setup" : "Download & prepare Sir Vibe"}
+              {!setupBusy && <Icon name="arrow"/>}
+            </button>
+            <button type="button" className="sirvibe-setup-later" onClick={() => setSetupOpen(false)} disabled={setupBusy}>
+              Not now
+            </button>
+            <p className="sirvibe-setup-footnote">
+              No microphone or camera permission is requested here. AI chat still connects to your configured online model; only voice and presence models run locally.
+            </p>
           </section>
         </div>
       )}

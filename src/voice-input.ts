@@ -51,6 +51,7 @@ const MOONSHINE_MODEL_URL =
   "https://huggingface.co/litert-community/moonshine-tiny/resolve/main/moonshine_tiny_5s_i8.litertlm";
 const TRANSCRIPTION_CHUNK_MS = 200;
 const SILENCE_FLUSH_MS = 320;
+const LOCAL_MODEL_CACHE = "esirvibe-local-models-v1";
 
 export class VoiceInputController implements SpeechToTextProvider, VoiceActivityDetector {
   private stream: MediaStream | null = null;
@@ -85,6 +86,89 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   private transcriptionFailureReported = false;
 
   constructor(private readonly options: VoiceInputOptions) {}
+
+  /**
+   * One-time first-run preparation. This downloads the STT weights and warms
+   * the MediaPipe runtime cache without requesting microphone permission.
+   */
+  async prepare(onProgress: (progress: number) => void = () => undefined): Promise<void> {
+    this.options.onStatus("Preparing MediaPipe speech runtime…");
+    const { FilesetResolver } = await import("@mediapipe/tasks-audio");
+    const fileset = await FilesetResolver.forAudioTasks(MEDIAPIPE_WASM_URL);
+    await this.preloadRuntimeFiles(fileset);
+    this.options.onStatus("Downloading Moonshine Tiny · 29.7 MB");
+    await this.loadModelAsset(onProgress);
+    this.options.onStatus("On-device speech recognition is ready");
+  }
+
+  private async preloadRuntimeFiles(fileset: unknown): Promise<void> {
+    const runtime = fileset as { wasmLoaderPath?: string; wasmBinaryPath?: string };
+    const paths = [runtime.wasmLoaderPath, runtime.wasmBinaryPath].filter(
+      (path): path is string => typeof path === "string" && Boolean(path)
+    );
+    await Promise.all(paths.map(async (path) => {
+      const response = await fetch(path, { cache: "force-cache" });
+      if (!response.ok) throw new Error("MediaPipe runtime download failed (" + response.status + ").");
+      await response.arrayBuffer();
+    }));
+  }
+
+  private async loadModelAsset(onProgress: (progress: number) => void = () => undefined): Promise<Uint8Array> {
+    let cache: Cache | null = null;
+    if (typeof caches !== "undefined") {
+      try {
+        cache = await caches.open(LOCAL_MODEL_CACHE);
+        const cached = await cache.match(MOONSHINE_MODEL_URL);
+        if (cached) {
+          onProgress(100);
+          return new Uint8Array(await cached.arrayBuffer());
+        }
+      } catch {
+        cache = null;
+      }
+    }
+
+    const response = await fetch(MOONSHINE_MODEL_URL, { cache: "force-cache" });
+    if (!response.ok) throw new Error("Moonshine model download failed (" + response.status + ").");
+    const total = Number(response.headers.get("content-length")) || 0;
+    let bytes: Uint8Array;
+
+    if (response.body) {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let loaded = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        chunks.push(value);
+        loaded += value.byteLength;
+        if (total > 0) onProgress(Math.min(99, Math.round(loaded / total * 100)));
+      }
+      bytes = new Uint8Array(loaded);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    } else {
+      bytes = new Uint8Array(await response.arrayBuffer());
+    }
+
+    if (cache) {
+      try {
+        const headers = new Headers();
+        headers.set("Content-Type", response.headers.get("content-type") || "application/octet-stream");
+        const cacheBuffer = new ArrayBuffer(bytes.byteLength);
+        new Uint8Array(cacheBuffer).set(bytes);
+        await cache.put(MOONSHINE_MODEL_URL, new Response(cacheBuffer, { headers }));
+      } catch {
+        // Continue with the downloaded bytes even when persistent cache is unavailable.
+      }
+    }
+    onProgress(100);
+    return bytes;
+  }
 
   async start(mode: InputMode, hostedEnabled: boolean): Promise<void> {
     if (this.active) return;
@@ -172,10 +256,12 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     const fileset = await FilesetResolver.forAudioTasks(MEDIAPIPE_WASM_URL);
     if (!this.active) return;
 
-    this.options.onStatus("Preparing Moonshine Tiny · 29.7 MB first download");
+    this.options.onStatus("Preparing Moonshine Tiny…");
+    const modelAssetBuffer = await this.loadModelAsset();
+    if (!this.active) return;
     const transcriber = await AudioTranscriber.createFromOptions(fileset, {
       baseOptions: {
-        modelAssetPath: MOONSHINE_MODEL_URL,
+        modelAssetBuffer,
         delegate: "CPU"
       },
       sampleRateHz: this.context.sampleRate,
