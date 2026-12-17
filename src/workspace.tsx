@@ -1598,7 +1598,7 @@ function App() {
                     </div>
                   </article>
                 );
-              })
+              })}
             </div>
           </section>
         </div>
