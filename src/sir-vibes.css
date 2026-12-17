@@ -113,3 +113,8 @@
     animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important;
   }
 }
+
+/* Eyes track the pointer in every direction, from a centered resting gaze. */
+.sirvibes-eye-pupil { transition: cx .12s ease-out, cy .12s ease-out; }
+.sirvibes-eye { transform-origin: center; }
+.mood-thinking .sirvibes-eye-left, .mood-thinking .sirvibes-eye-right { --eye-rest: 1; }
