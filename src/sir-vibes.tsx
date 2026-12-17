@@ -7,7 +7,6 @@ export interface SirVibesPosition { x: number; y: number; }
 
 interface SirVibesProps {
   mood: SirVibesMood;
-  line: string;
   voiceActive: boolean;
   voiceLevel: number;
   gaze: { x: number; y: number };
@@ -19,7 +18,7 @@ interface SirVibesProps {
 type FlameDirection = "still" | "left" | "right";
 
 export function SirVibes({
-  mood, line, voiceActive, voiceLevel, gaze, position, onMove, onTalkToggle
+  mood, voiceActive, voiceLevel, gaze, position, onMove, onTalkToggle
 }: SirVibesProps) {
   const [dragging, setDragging] = useState(false);
   const [direction, setDirection] = useState<FlameDirection>("still");
@@ -73,11 +72,6 @@ export function SirVibes({
   return (
     <div className={classes} style={{ left: position.x + "px", top: position.y + "px" }}
       aria-label="Sir Vibes, the eSirVibe flame companion">
-      <div className="sirvibes-bubble" role="status" aria-live="polite">
-        <span className="sirvibes-bubble-label">SIR VIBES</span>
-        <span className="sirvibes-bubble-line">{line}</span>
-      </div>
-
       <button className="sirvibes-flame-drag" type="button"
         aria-label="Drag Sir Vibes around the canvas" title="Drag Sir Vibes"
         onPointerDown={beginDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
