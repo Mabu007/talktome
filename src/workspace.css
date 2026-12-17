@@ -552,3 +552,24 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .drawings-modal-header { padding:19px 16px 14px; }
   .drawings-list { padding:0 12px 12px; }
 }
+
+
+/* Inline rename controls for saved drawings */
+.drawing-card-open { min-width:0; flex:1; display:flex; align-items:center; gap:11px; padding:6px; text-align:left; }
+.drawing-title-open { max-width:100%; overflow:hidden; padding:0; border:0; color:#3c3b44; background:transparent; font-size:11px; font-weight:680; line-height:1.35; text-align:left; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
+.drawing-title-open:hover { color:#5e50c4; }
+.drawing-card-actions { flex:0 0 auto; display:flex; align-items:center; gap:2px; }
+.drawing-rename-input { width:min(250px,100%); min-width:0; padding:5px 7px; border:1px solid #dcd7f8; border-radius:7px; outline:none; color:#35333f; background:#fff; font:600 11px/1.3 inherit; }
+.drawing-rename-input:focus { border-color:#8b7cdb; box-shadow:0 0 0 3px rgba(109,91,200,.10); }
+.drawing-open-label { padding:5px 4px; border:0; background:transparent; cursor:pointer; }
+.drawing-rename, .drawing-rename-save, .drawing-rename-cancel { width:30px; height:30px; flex:0 0 30px; display:grid; place-items:center; border:0; border-radius:8px; color:#9996a3; background:transparent; cursor:pointer; }
+.drawing-rename:hover { color:#6455c4; background:#f2f0ff; }
+.drawing-rename-save { color:#2f8a62; background:#eff9f3; }
+.drawing-rename-cancel:hover { color:#6f6b79; background:#f1f0f3; }
+.drawing-rename svg, .drawing-rename-save svg, .drawing-rename-cancel svg { width:14px; height:14px; }
+.drawing-delete { cursor:pointer; }
+@media (max-width:560px) {
+  .drawing-open-label { display:none; }
+  .drawing-rename, .drawing-rename-save, .drawing-rename-cancel, .drawing-delete { width:27px; height:27px; flex-basis:27px; }
+  .drawing-rename-input { width:100%; font-size:10px; }
+}
