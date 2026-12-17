@@ -1238,11 +1238,11 @@ function App() {
         speechContextRef.current = audioContext;
         if (audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
       } catch { /* Browser speech synthesis remains available as a fallback. */ }
-      await voice.start("browser", sttConfigured);
+      await voice.start("mediapipe", sttConfigured);
       void ensurePhonon().catch(() => {
-        if (voiceActiveRef.current) setVoiceStatus("Phonon unavailable · browser voice fallback ready");
+        if (voiceActiveRef.current) setVoiceStatus("MediaPipe listening · browser voice fallback ready");
       });
-      setVoiceStatus(phononRef.current ? "Listening · Phonon voice ready" : "Listening · preparing Phonon voice");
+      if (phononRef.current) setVoiceStatus("Listening · MediaPipe + Phonon ready");
     } catch (error) {
       voiceActiveRef.current = false;
       setVoiceActive(false);
