@@ -4,8 +4,6 @@ import { createRoot } from "react-dom/client";
 import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./workspace.css";
-import { AudioPlaybackController } from "./audio-playback";
-import type { KokoroSpeechProvider } from "./tts/kokoro";
 import { VoiceInputController } from "./voice-input";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
@@ -88,6 +86,48 @@ function readModelPreference(): string {
   } catch {
     return "";
   }
+}
+
+function splitSpeechText(raw: string, maxLength = 220): string[] {
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, "Code example omitted.")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/[>*_`~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return [];
+
+  const sentences = cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [cleaned];
+  const chunks: string[] = [];
+  let current = "";
+  for (const sentence of sentences) {
+    const part = sentence.trim();
+    if (!part) continue;
+    if (part.length > maxLength) {
+      if (current) { chunks.push(current); current = ""; }
+      const words = part.split(/\s+/);
+      let segment = "";
+      for (const word of words) {
+        const candidate = segment ? segment + " " + word : word;
+        if (candidate.length > maxLength && segment) {
+          chunks.push(segment);
+          segment = word;
+        } else segment = candidate;
+      }
+      if (segment) chunks.push(segment);
+      continue;
+    }
+    const candidate = current ? current + " " + part : part;
+    if (candidate.length > maxLength && current) {
+      chunks.push(current);
+      current = part;
+    } else current = candidate;
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }
 
 function Icon({ name }: { name: string }) {
@@ -439,6 +479,10 @@ function App() {
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [selectedModel, setSelectedModel] = useState(readModelPreference);
   const [providerConfigured, setProviderConfigured] = useState(false);
+  const [defaultModel, setDefaultModel] = useState("");
+  const [sttConfigured, setSttConfigured] = useState(false);
+  const [llmTestStatus, setLlmTestStatus] = useState("");
+  const [testingLlm, setTestingLlm] = useState(false);
   const [panel, setPanel] = useState<"assistant" | null>(null);
   const [draft, setDraft] = useState("");
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("voice");
@@ -481,8 +525,7 @@ function App() {
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const pendingToolRef = useRef<string | null>(null);
   const voiceControllerRef = useRef<VoiceInputController | null>(null);
-  const ttsRef = useRef<KokoroSpeechProvider | null>(null);
-  const playbackRef = useRef<AudioPlaybackController | null>(null);
+  const voiceQueueRef = useRef<string[]>([]);
   const voicePromptRef = useRef<(text: string) => void>(() => undefined);
   const currentDrawingId = workspace.activeDrawingId;
   const updateCurrent = useCallback((updater: (current: WorkspaceData) => WorkspaceData) => {
@@ -497,20 +540,6 @@ function App() {
     });
   }, []);
 
-  async function ensureTtsProvider(): Promise<KokoroSpeechProvider | null> {
-    if (ttsRef.current) return ttsRef.current;
-    const playback = playbackRef.current;
-    if (!playback) return null;
-    try {
-      const { KokoroSpeechProvider: Provider } = await import("./tts/kokoro");
-      const provider = new Provider(playback);
-      ttsRef.current = provider;
-      return provider;
-    } catch {
-      setVoiceStatus("Browser voice fallback available");
-      return null;
-    }
-  }
   const workspaceContext = useMemo(() => JSON.stringify({
     description: "One continuous visual learning canvas. The current drawing and its conversation are the only workspace context.",
     drawingTitle: workspace.title,
@@ -552,25 +581,6 @@ function App() {
   }, [backgroundMode]);
 
   useEffect(() => {
-    let lastMouthUpdate = 0;
-    const playback = new AudioPlaybackController(
-      (level) => {
-        const now = performance.now();
-        if (now - lastMouthUpdate >= 72 || level === 0) {
-          lastMouthUpdate = now;
-          setSirMouthLevel(level);
-        }
-      },
-      () => {
-        setSirMood("speaking");
-        voiceControllerRef.current?.setPlaybackActive(true);
-      },
-      () => {
-        setSirMouthLevel(0);
-        setSirMood(voiceActiveRef.current ? "listening" : "idle");
-        voiceControllerRef.current?.setPlaybackActive(false);
-      }
-    );
     const voice = new VoiceInputController({
       onTranscript: (text) => voicePromptRef.current(text),
       onInterim: setVoiceInterim,
@@ -585,15 +595,10 @@ function App() {
         setSirMood("confused");
       }
     });
-    playbackRef.current = playback;
     voiceControllerRef.current = voice;
     return () => {
       void voice.stop();
-      ttsRef.current?.cancel();
-      void ttsRef.current?.unload();
-      void playback.close();
-      playbackRef.current = null;
-      ttsRef.current = null;
+      window.speechSynthesis?.cancel();
       voiceControllerRef.current = null;
     };
   }, []);
@@ -630,8 +635,11 @@ function App() {
       .then((data) => {
         if (cancelled) return;
         const configured = Boolean(data.llmConfigured);
+        const preferredModel = typeof data.model === "string" ? data.model : "";
         setProviderConfigured(configured);
-        if (configured) void refreshModels();
+        setDefaultModel(preferredModel);
+        setSttConfigured(Boolean(data.sttConfigured));
+        if (configured) void refreshModels(preferredModel);
       })
       .catch(() => {
         if (!cancelled) setProviderConfigured(false);
@@ -669,7 +677,7 @@ function App() {
     return () => { observer?.disconnect(); window.removeEventListener("resize", placeCompanion); };
   }, []);
 
-  async function refreshModels() {
+  async function refreshModels(preferredModel = defaultModel) {
     setLoadingModels(true);
     try {
       const response = await fetch("/api/models");
@@ -677,7 +685,11 @@ function App() {
       if (!response.ok) throw new Error(data.error || "Could not fetch models.");
       const list = (data.models || []) as OpenRouterModel[];
       setModels(list);
-      setSelectedModel((current) => current || list[0]?.id || "openai/gpt-4o-mini");
+      setSelectedModel((current) => {
+        if (current && list.some((model) => model.id === current)) return current;
+        if (preferredModel && list.some((model) => model.id === preferredModel)) return preferredModel;
+        return list[0]?.id || "openai/gpt-4o-mini";
+      });
     } catch {
       // Model discovery is optional. Local demo mode remains available offline.
       setModels([]);
@@ -748,9 +760,52 @@ function App() {
     updateCurrent((current) => ({ ...current, messages: [...current.messages, { role: "assistant", content: text }], updatedAt: Date.now() }));
   };
 
+  async function speakVoiceReply(text: string): Promise<void> {
+    const synthesis = window.speechSynthesis;
+    if (!synthesis) throw new Error("This browser does not provide speech synthesis.");
+    const chunks = splitSpeechText(text);
+    if (!chunks.length) return;
+
+    // Pause recognition while Sir Vibe speaks so the microphone cannot transcribe its own output.
+    const voice = voiceControllerRef.current;
+    voice?.setMuted(true);
+    synthesis.cancel();
+    const availableVoices = synthesis.getVoices();
+    const preferredVoice = availableVoices.find((item) => item.lang.toLowerCase() === "en-za") ||
+      availableVoices.find((item) => item.lang.toLowerCase().startsWith("en-"));
+
+    try {
+      for (const chunk of chunks) {
+        if (!voiceActiveRef.current) break;
+        await new Promise<void>((resolve, reject) => {
+          const utterance = new SpeechSynthesisUtterance(chunk);
+          utterance.lang = "en-ZA";
+          utterance.rate = 1;
+          utterance.pitch = 1;
+          if (preferredVoice) utterance.voice = preferredVoice;
+          utterance.onstart = () => {
+            setSirMood("speaking");
+            setVoiceStatus("Sir Vibe is speaking…");
+          };
+          utterance.onend = () => resolve();
+          utterance.onerror = (event) => {
+            if (event.error === "canceled" || event.error === "interrupted") resolve();
+            else reject(new Error("Browser speech playback failed: " + event.error));
+          };
+          synthesis.speak(utterance);
+        });
+      }
+    } finally {
+      if (voiceActiveRef.current) {
+        voice?.setMuted(false);
+        setVoiceStatus("Listening · speak naturally");
+      }
+    }
+  }
+
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
     const prompt = rawPrompt.trim();
-    if (!prompt || busy) return;
+    if (!prompt || busyRef.current) return;
     const api = apiRef.current;
     if (!api) {
       setNotice("The whiteboard is still loading. Try again in a moment.");
@@ -797,17 +852,10 @@ function App() {
 
         if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
           try {
-            const tts = await ensureTtsProvider();
-            const playback = playbackRef.current;
-            if (tts && playback) {
-              setSirMood("speaking");
-              const turn = await tts.openTurn();
-              turn.pushText(spokenReply);
-              await turn.finish();
-              await playback.waitForIdle();
-            }
-          } catch {
-            setVoiceStatus("Browser voice fallback available");
+            await speakVoiceReply(spokenReply);
+          } catch (error) {
+            setVoiceStatus("Speech playback unavailable");
+            setNotice(error instanceof Error ? error.message : "Speech output failed.");
           }
         } else {
           setSirMood("happy");
@@ -818,7 +866,7 @@ function App() {
       for (let round = 0; round < 5; round += 1) {
         let responseText = "";
         let calls: ToolCall[] = [];
-        await streamCompletion(history, selectedModel || "openai/gpt-4o-mini", controller.signal, (message) => {
+        await streamCompletion(history, selectedModel || defaultModel || "openai/gpt-4o-mini", controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
             const previousText = responseText;
             responseText += message.text;
@@ -891,7 +939,7 @@ function App() {
       if (!completed && !controller.signal.aborted) {
         history.push({ role: "user", content: "Continue from the tool results and briefly report what changed." });
         let responseText = "";
-        await streamCompletion(history, selectedModel, controller.signal, (message) => {
+        await streamCompletion(history, selectedModel || defaultModel || "openai/gpt-4o-mini", controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") responseText += message.text;
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
         }, workspaceContext);
@@ -906,17 +954,9 @@ function App() {
 
       if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
         try {
-          const tts = await ensureTtsProvider();
-          const playback = playbackRef.current;
-          if (tts && playback) {
-            setSirMood("speaking");
-            const turn = await tts.openTurn();
-            turn.pushText(spokenReply);
-            await turn.finish();
-            await playback.waitForIdle();
-          }
+          await speakVoiceReply(spokenReply);
         } catch (error) {
-          setVoiceStatus("Voice reply unavailable");
+          setVoiceStatus("Speech playback unavailable");
           setNotice(error instanceof Error ? error.message : "Speech output failed.");
           setSirMood("confused");
         }
@@ -925,8 +965,15 @@ function App() {
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setNotice(error instanceof Error ? error.message : "Something went wrong.");
+        const message = error instanceof Error ? error.message : "Something went wrong.";
+        setNotice(message);
         setSirMood("confused");
+        updateCurrent((session) => ({
+          ...session,
+          messages: session.messages.filter((item, index) =>
+            !(index === session.messages.length - 1 && item.role === "assistant" && item.content === "…")
+          )
+        }));
       }
     } finally {
       setBusy(false);
@@ -937,6 +984,12 @@ function App() {
           ? (voiceActiveRef.current ? "listening" : "idle")
           : current
       );
+      const nextVoicePrompt = voiceQueueRef.current.shift();
+      if (nextVoicePrompt && voiceActiveRef.current) {
+        window.setTimeout(() => {
+          if (voiceActiveRef.current && !busyRef.current) void processPrompt(nextVoicePrompt, true);
+        }, 0);
+      }
     }
   }
 
@@ -949,20 +1002,18 @@ function App() {
   async function startVoice() {
     if (voiceActiveRef.current) return;
     const voice = voiceControllerRef.current;
-    const playback = playbackRef.current;
-    if (!voice || !playback) {
+    if (!voice) {
       setNotice("Voice services are still starting. Try again.");
       return;
     }
     try {
-      await playback.unlock();
       setVoiceStatus("Requesting microphone permission…");
       setVoiceInterim("");
+      voiceQueueRef.current = [];
       voiceActiveRef.current = true;
       setVoiceActive(true);
       setSirMood("listening");
-      // Load Kokoro only when an actual reply needs speech output.
-      await voice.start("browser", false);
+      await voice.start("browser", sttConfigured);
       setVoiceStatus("Listening · speak naturally");
     } catch (error) {
       voiceActiveRef.current = false;
@@ -976,10 +1027,10 @@ function App() {
   async function stopVoice() {
     voiceActiveRef.current = false;
     setVoiceActive(false);
+    voiceQueueRef.current = [];
     setVoiceInterim("");
+    window.speechSynthesis?.cancel();
     await voiceControllerRef.current?.stop();
-    ttsRef.current?.cancel();
-    playbackRef.current?.stop();
     setSirMouthLevel(0);
     setSirMood("idle");
     setVoiceStatus("Microphone off");
@@ -999,13 +1050,21 @@ function App() {
   }
 
   voicePromptRef.current = (text: string) => {
-    if (voiceActiveRef.current) void processPrompt(text, true);
+    if (!voiceActiveRef.current || !text.trim()) return;
+    if (busyRef.current) {
+      if (voiceQueueRef.current.length < 4) voiceQueueRef.current.push(text.trim());
+      return;
+    }
+    void processPrompt(text, true);
   };
 
   function stopGeneration() {
     abortRef.current?.abort();
-    ttsRef.current?.cancel();
+    window.speechSynthesis?.cancel();
+    voiceQueueRef.current = [];
+    if (voiceActiveRef.current) voiceControllerRef.current?.setMuted(false);
     setBusy(false);
+    busyRef.current = false;
     setNotice("Stopped.");
   }
 
@@ -1144,6 +1203,44 @@ function App() {
       setActiveTool(String(api.getAppState()?.activeTool?.type || type)); setNotice("");
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not activate that canvas tool."); }
   }, []);
+
+  async function testLlmConnection() {
+    const model = selectedModel || defaultModel || "openai/gpt-4o-mini";
+    if (!providerConfigured) {
+      setLlmTestStatus("OpenRouter key is not configured.");
+      return;
+    }
+    setTestingLlm(true);
+    setLlmTestStatus("Testing " + model + "…");
+    let reply = "";
+    let canvasToolConfirmed = false;
+    const controller = new AbortController();
+    try {
+      await streamCompletion(
+        [{ role: "user", content: "For this connection test, you MUST call board_create_text exactly once with text 'AI connection verified', x 0 and y 0. Do not draw anything else and do not answer before making that tool call." }],
+        model,
+        controller.signal,
+        (event) => {
+          if (event.type === "delta" && typeof event.text === "string") reply += event.text;
+          if (event.type === "tool_calls" && Array.isArray(event.calls)) {
+            canvasToolConfirmed = event.calls.some((call: ToolCall) => call.name === "board_create_text");
+          }
+          if (event.type === "error") throw new Error(event.message || "The model request failed.");
+        },
+        ""
+      );
+      if (!canvasToolConfirmed) {
+        throw new Error(reply.trim()
+          ? "Chat is responding, but this model did not return the required canvas tool call. Choose another tool-capable model."
+          : "The model returned no text or canvas tool call.");
+      }
+      setLlmTestStatus("Connected · chat and canvas tools · " + model);
+    } catch (error) {
+      setLlmTestStatus(error instanceof Error ? error.message : "AI connection test failed.");
+    } finally {
+      setTestingLlm(false);
+    }
+  }
 
   const filteredModels = useMemo(() => {
     const query = modelSearch.trim().toLowerCase();
@@ -1380,6 +1477,10 @@ function App() {
                       <button className="refresh-models" onClick={() => void refreshModels()} disabled={loadingModels}>
                         {loadingModels ? "Refreshing catalogue…" : "Refresh model catalogue"}
                       </button>
+                      <button className="test-model-connection" onClick={() => void testLlmConnection()} disabled={!providerConfigured || testingLlm}>
+                        {testingLlm ? "Testing AI connection…" : "Test AI connection"}
+                      </button>
+                      {llmTestStatus && <div className={"model-test-status" + (llmTestStatus.startsWith("Connected") ? " success" : "")} role="status">{llmTestStatus}</div>}
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">WORKSPACE</div>
