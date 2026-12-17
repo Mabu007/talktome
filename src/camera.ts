@@ -27,7 +27,9 @@ async function loadFaceModel(onProgress: (progress: number) => void = () => unde
     try {
       const headers = new Headers();
       headers.set("Content-Type", response.headers.get("content-type") || "application/octet-stream");
-      await cache.put(FACE_MODEL_URL, new Response(bytes, { headers }));
+      const cacheBuffer = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(cacheBuffer).set(bytes);
+      await cache.put(FACE_MODEL_URL, new Response(cacheBuffer, { headers }));
     } catch {
       // The model is still usable for this session if persistent caching is unavailable.
     }
