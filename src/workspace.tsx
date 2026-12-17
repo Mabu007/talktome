@@ -1213,20 +1213,28 @@ function App() {
     setTestingLlm(true);
     setLlmTestStatus("Testing " + model + "…");
     let reply = "";
+    let canvasToolConfirmed = false;
     const controller = new AbortController();
     try {
       await streamCompletion(
-        [{ role: "user", content: "Reply with exactly: eSirVibe AI connection is working." }],
+        [{ role: "user", content: "For this connection test, you MUST call board_create_text exactly once with text 'AI connection verified', x 0 and y 0. Do not draw anything else and do not answer before making that tool call." }],
         model,
         controller.signal,
         (event) => {
           if (event.type === "delta" && typeof event.text === "string") reply += event.text;
+          if (event.type === "tool_calls" && Array.isArray(event.calls)) {
+            canvasToolConfirmed = event.calls.some((call: ToolCall) => call.name === "board_create_text");
+          }
           if (event.type === "error") throw new Error(event.message || "The model request failed.");
         },
         ""
       );
-      if (!reply.trim()) throw new Error("The model returned no text. Check that it supports streaming chat completions.");
-      setLlmTestStatus("Connected · " + model);
+      if (!canvasToolConfirmed) {
+        throw new Error(reply.trim()
+          ? "Chat is responding, but this model did not return the required canvas tool call. Choose another tool-capable model."
+          : "The model returned no text or canvas tool call.");
+      }
+      setLlmTestStatus("Connected · chat and canvas tools · " + model);
     } catch (error) {
       setLlmTestStatus(error instanceof Error ? error.message : "AI connection test failed.");
     } finally {
