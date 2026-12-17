@@ -26,30 +26,27 @@ type LlmMessage = {
   tool_call_id?: string;
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 };
-type NodeKind = "project" | "chat" | "learning";
-type Session = {
-  id: string; title: string; kind: NodeKind; updatedAt: number;
-  x: number; y: number; hidden: boolean; groupId: string | null; connections: string[];
-  messages: DisplayMessage[]; history: LlmMessage[];
+type BoardState = { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
+type DisplayMessage = { role: "user" | "assistant"; content: string };
+type LlmMessage = {
+  role: "user" | "assistant" | "tool"; content: string | null; tool_call_id?: string;
+  tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
+};
+type DrawingDocument = {
+  id: string; title: string; createdAt: number; updatedAt: number;
+  board: BoardState; messages: DisplayMessage[]; history: LlmMessage[];
 };
 type WorkspaceData = {
-  id: string; activeNodeId: string; nodes: Session[];
-  board: { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
+  id: string; title: string; activeDrawingId: string | null; createdAt: number; updatedAt: number;
+  drawings: DrawingDocument[]; messages: DisplayMessage[]; history: LlmMessage[]; board: BoardState;
 };
-type OpenRouterModel = {
-  id: string;
-  name: string;
-  contextLength?: number | null;
-  promptPrice?: string | null;
-  completionPrice?: string | null;
-};
+type OpenRouterModel = { id: string; name: string; contextLength?: number | null; promptPrice?: string | null; completionPrice?: string | null };
 type ToolCall = { id: string; name: string; arguments: string };
 
-const SESSION_KEY = "talktome.workspace.sessions.v1";
-const WORKSPACE_KEY = "talktome.workspace.graph.v1";
+const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
+const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
 const MODEL_KEY = "talktome.workspace.model.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
-
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
 
@@ -57,55 +54,43 @@ function readBackgroundPreference(): BackgroundMode {
   try {
     const saved = localStorage.getItem(BACKGROUND_KEY);
     return saved === "grid" || saved === "blank" || saved === "dots" ? saved : "grid";
-  } catch {
-    return "grid";
-  }
+  } catch { return "grid"; }
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
-function makeSession(title = "New chat", kind: NodeKind = "chat", x = 160, y = 160): Session {
-  return { id: crypto.randomUUID(), title, kind, updatedAt: Date.now(), x, y, hidden: false, groupId: null, connections: [], messages: [], history: [] };
+function createEmptyWorkspace(title = "Untitled drawing"): WorkspaceData {
+  const now = Date.now();
+  return { id: crypto.randomUUID(), title, activeDrawingId: null, createdAt: now, updatedAt: now,
+    drawings: [], messages: [], history: [], board: { elements: [], appState: {}, files: {} } };
 }
 function loadWorkspace(): WorkspaceData {
   try {
-    const saved = JSON.parse(localStorage.getItem(WORKSPACE_KEY) || "null");
-    if (saved && Array.isArray(saved.nodes) && saved.board) {
-      const nodes = saved.nodes.map((item: Partial<Session>, index: number) => ({
-        ...makeSession(item.title || `Node ${index + 1}`, item.kind === "project" || item.kind === "learning" ? item.kind : "chat"),
-        ...item,
-        kind: item.kind === "project" || item.kind === "learning" ? item.kind : "chat",
-        x: Number.isFinite(item.x) ? Number(item.x) : 160 + (index % 3) * 340,
-        y: Number.isFinite(item.y) ? Number(item.y) : 150 + Math.floor(index / 3) * 230,
-        hidden: Boolean(item.hidden), groupId: typeof item.groupId === "string" ? item.groupId : null,
-        connections: Array.isArray(item.connections) ? item.connections : [],
-        messages: Array.isArray(item.messages) ? item.messages : [], history: Array.isArray(item.history) ? item.history : []
-      })) as Session[];
-      const first = nodes[0] || makeSession("Start here");
-      return {
-        id: saved.id || crypto.randomUUID(),
-        activeNodeId: nodes.some((node) => node.id === saved.activeNodeId) ? saved.activeNodeId : first.id,
-        nodes: nodes.length ? nodes : [first],
-        board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [], appState: saved.board.appState || {}, files: saved.board.files || {} }
-      };
+    const raw = localStorage.getItem(WORKSPACE_KEY) || localStorage.getItem(LEGACY_WORKSPACE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && saved.board) {
+        const oldConversation = Array.isArray(saved.nodes)
+          ? saved.nodes.find((item: any) => item.id === saved.activeNodeId) || saved.nodes[0] : null;
+        const base = createEmptyWorkspace(typeof saved.title === "string" ? saved.title :
+          typeof oldConversation?.title === "string" ? oldConversation.title : "Untitled drawing");
+        return {
+          ...base, id: typeof saved.id === "string" ? saved.id : base.id,
+          title: typeof saved.title === "string" ? saved.title :
+            typeof oldConversation?.title === "string" ? oldConversation.title : base.title,
+          activeDrawingId: typeof saved.activeDrawingId === "string" ? saved.activeDrawingId : null,
+          createdAt: Number(saved.createdAt) || base.createdAt, updatedAt: Number(saved.updatedAt) || base.updatedAt,
+          drawings: Array.isArray(saved.drawings) ? saved.drawings.filter((item: any) => item && typeof item.id === "string" && item.board) : [],
+          messages: Array.isArray(saved.messages) ? saved.messages :
+            Array.isArray(oldConversation?.messages) ? oldConversation.messages : [],
+          history: Array.isArray(saved.history) ? saved.history :
+            Array.isArray(oldConversation?.history) ? oldConversation.history : [],
+          board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [],
+            appState: saved.board.appState || {}, files: saved.board.files || {} }
+        };
+      }
     }
-    const legacy = JSON.parse(localStorage.getItem(SESSION_KEY) || "[]");
-    if (Array.isArray(legacy) && legacy.length) {
-      const nodes = legacy.map((item: any, index: number) => {
-        const title = item.title && !String(item.title).startsWith("Untitled") ? item.title : (index ? `Conversation ${index + 1}` : "Start here");
-        const node = makeSession(title, "chat", 150 + (index % 3) * 360, 150 + Math.floor(index / 3) * 250);
-        node.id = item.id || node.id; node.updatedAt = Number(item.updatedAt) || Date.now();
-        node.messages = Array.isArray(item.messages) ? item.messages : []; node.history = Array.isArray(item.history) ? item.history : [];
-        return node;
-      });
-      const elements = legacy.flatMap((item: any, index: number) => (item.elements || []).map((element: any) => ({
-        ...element, x: (Number(element.x) || 0) + (index % 3) * 900, y: (Number(element.y) || 0) + Math.floor(index / 3) * 700
-      })));
-      const files = Object.assign({}, ...legacy.map((item: any) => item.files || {}));
-      return { id: crypto.randomUUID(), activeNodeId: nodes[0].id, nodes, board: { elements, appState: legacy[0]?.appState || {}, files } };
-    }
-  } catch { /* recover with an empty workspace */ }
-  const node = makeSession("Start here", "chat", 180, 160);
-  return { id: crypto.randomUUID(), activeNodeId: node.id, nodes: [node], board: { elements: [], appState: {}, files: {} } };
+  } catch { /* Recover with a clean drawing. */ }
+  return createEmptyWorkspace();
 }
 
 function readModelPreference(): string {
@@ -511,32 +496,16 @@ function App() {
       return null;
     }
   }
-  const workspaceContext = useMemo(() => {
-    const nodes = [...workspace.nodes]
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 48)
-      .map((node) => ({
-        id: node.id,
-        title: node.title,
-        kind: node.kind,
-        hidden: node.hidden,
-        groupId: node.groupId,
-        connectedNodeIds: node.connections,
-        recentContext: node.messages.slice(-2).map((message) => ({
-          role: message.role,
-          excerpt: message.content.slice(0, 180)
-        }))
-      }));
-    return JSON.stringify({
-      description: "One continuous workspace. Nodes are semantic threads within the same workspace, not separate workspaces.",
-      activeNodeId: workspace.activeNodeId,
-      totalNodeCount: workspace.nodes.length,
-      includedRecentNodes: nodes.length,
-      nodes
-    });
-  }, [workspace.activeNodeId, workspace.nodes]);
-
-  useEffect(() => {
+  const workspaceContext = useMemo(() => JSON.stringify({
+    description: "One continuous visual learning canvas. The current drawing and its conversation are the only workspace context.",
+    drawingTitle: workspace.title,
+    elementCount: workspace.board.elements.length,
+    recentConversation: workspace.messages.slice(-8).map((message) => ({ role: message.role, excerpt: message.content.slice(0, 280) })),
+    visibleBoardContent: workspace.board.elements.slice(0, 80).map((element: any) => ({
+      type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
+      text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
+    }))
+  }), [workspace.title, workspace.board.elements, workspace.messages]);  useEffect(() => {
     if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) setActiveId(sessions[0].id);
   }, [activeId, sessions, setActiveId]);
 
@@ -659,79 +628,36 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!apiRef.current || !activeSession) return;
+    if (!apiRef.current) return;
     apiRef.current.updateScene({
       elements: workspace.board.elements || [],
-      appState: {
-        ...(workspace.board.appState || {}),
-        viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent"
-      },
+      appState: { ...(workspace.board.appState || {}), viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" },
       files: workspace.board.files || {}
     });
     window.setTimeout(() => apiRef.current?.scrollToContent?.(workspace.board.elements || [], { fitToContent: true }), 80);
-    lastSceneRef.current = activeSession.id;
-  }, [activeId, backgroundMode]);
+    lastCanvasChangeRef.current = JSON.stringify(workspace.board);
+  }, [workspace.activeDrawingId, backgroundMode]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [workspace.messages, panel]);  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [activeSession?.messages, panel]);
 
-  // Sir Vibes follows the active semantic node, staying beside its card.
+  // Keep Sir Vibe in the corner unless the user chooses to move him.
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
-
-    const placeBesideActiveNode = () => {
-      const width = stage.clientWidth;
-      const height = stage.clientHeight;
-      const zoom = viewTransform.zoom || 1;
-      if (!activeSession || activeSession.hidden) {
-        setSirPosition({ x: 18, y: Math.max(18, height - 300) });
-        return;
-      }
-
-      const nodeLeft = (activeSession.x + viewTransform.scrollX) * zoom;
-      const nodeTop = (activeSession.y + viewTransform.scrollY) * zoom;
-      const nodeWidth = 232 * zoom;
-      const avatarWidth = 190;
-      const avatarHeight = 300;
-      const rightSpace = width - (nodeLeft + nodeWidth);
-      const preferredX = rightSpace >= avatarWidth + 18
-        ? nodeLeft + nodeWidth + 14
-        : nodeLeft - avatarWidth - 14;
-      const x = Math.max(8, Math.min(Math.max(8, width - avatarWidth - 8), preferredX));
-      const y = Math.max(8, Math.min(Math.max(8, height - avatarHeight - 8), nodeTop - 45));
-      setSirPosition((current) =>
-        current && Math.abs(current.x - x) < 2 && Math.abs(current.y - y) < 2
-          ? current
-          : { x, y }
-      );
-
-      const targetX = (activeSession.x + viewTransform.scrollX + 116) * zoom;
-      const targetY = (activeSession.y + viewTransform.scrollY + 70) * zoom;
-      setSirGaze({
-        x: Math.max(-1, Math.min(1, (targetX - (x + 95)) / 160)),
-        y: Math.max(-1, Math.min(1, (targetY - (y + 155)) / 150))
-      });
+    const placeCompanion = () => {
+      if (sirManuallyMovedRef.current) return;
+      setSirPosition({ x: Math.max(8, stage.clientWidth - 205), y: Math.max(8, stage.clientHeight - 305) });
     };
-
-    placeBesideActiveNode();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(placeBesideActiveNode) : null;
+    placeCompanion();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(placeCompanion) : null;
     observer?.observe(stage);
-    window.addEventListener("resize", placeBesideActiveNode);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", placeBesideActiveNode);
-    };
-  }, [
-    activeId,
-    activeSession?.x,
-    activeSession?.y,
-    activeSession?.hidden,
-    viewTransform.scrollX,
-    viewTransform.scrollY,
-    viewTransform.zoom
-  ]);
+    window.addEventListener("resize", placeCompanion);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", placeCompanion); };
+  }, []);
 
   async function refreshModels() {
     setLoadingModels(true);
