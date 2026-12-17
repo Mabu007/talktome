@@ -525,6 +525,8 @@ function App() {
   useEffect(() => {
     try {
       localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
+      // A pending canvas debounce means there are still newer edits to persist.
+      if (persistTimer.current === null) setStatus("Saved locally");
     } catch {
       setStatus("Storage full");
     }
@@ -658,7 +660,7 @@ function App() {
     if (!stage) return;
     const placeCompanion = () => {
       if (sirManuallyMovedRef.current) return;
-      setSirPosition({ x: Math.max(8, stage.clientWidth - 205), y: Math.max(8, stage.clientHeight - 305) });
+      setSirPosition({ x: Math.max(8, stage.clientWidth - 151), y: Math.max(8, stage.clientHeight - 197) });
     };
     placeCompanion();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(placeCompanion) : null;
@@ -725,18 +727,21 @@ function App() {
 
     if (persistTimer.current) window.clearTimeout(persistTimer.current);
     setStatus("Saving…");
-    persistTimer.current = window.setTimeout(() => setWorkspace((previous) => {
-      if (JSON.stringify(previous.board) === signature) return previous;
-      const updatedAt = Date.now();
-      const next = { ...previous, board: nextBoard, updatedAt };
-      if (!next.activeDrawingId) return next;
-      return {
-        ...next,
-        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
-          ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt }
-          : drawing)
-      };
-    }), 450);
+    persistTimer.current = window.setTimeout(() => {
+      persistTimer.current = null;
+      setWorkspace((previous) => {
+        if (JSON.stringify(previous.board) === signature) return previous;
+        const updatedAt = Date.now();
+        const next = { ...previous, board: nextBoard, updatedAt };
+        if (!next.activeDrawingId) return next;
+        return {
+          ...next,
+          drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
+            ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt }
+            : drawing)
+        };
+      });
+    }, 450);
   }, [currentDrawingId, backgroundMode]);
 
   const addActivityMessage = (text: string) => {
@@ -1049,6 +1054,11 @@ function App() {
   }
 
   function saveDrawing() {
+    // Cancel any older debounced snapshot; this save reads the live Excalidraw scene.
+    if (persistTimer.current) {
+      window.clearTimeout(persistTimer.current);
+      persistTimer.current = null;
+    }
     const id = workspace.activeDrawingId || crypto.randomUUID();
     const now = Date.now();
     const api = apiRef.current;
@@ -1062,6 +1072,8 @@ function App() {
       createdAt: workspace.createdAt || now, updatedAt: now,
       board: liveBoard, messages: workspace.messages, history: workspace.history
     };
+    lastCanvasChangeRef.current = JSON.stringify(liveBoard);
+    setStatus("Saving…");
     setWorkspace((previous) => ({
       ...previous, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
       drawings: [drawing, ...previous.drawings.filter((item) => item.id !== id)]
@@ -1151,26 +1163,13 @@ function App() {
     { type: "eraser", label: "Eraser", icon: "eraser" },
     { type: "hand", label: "Pan", icon: "hand" }
   ];
-  const latestAssistantText = [...(workspace.messages || [])]
-    .reverse()
-    .find((message) => message.role === "assistant" && message.content !== "…" && message.content.trim())?.content || "";
-  const sirLine = voiceInterim || (
-    busy
-      ? "Give me a moment. I'm working on it."
-      : latestAssistantText
-        ? latestAssistantText.slice(0, 112)
-        : voiceActive
-          ? voiceStatus
-          : "Tap Talk and tell me what you want to create."
-  );
-
   function moveSirVibes(next: { x: number; y: number }) {
     const stage = stageRef.current;
     if (!stage) return;
     sirManuallyMovedRef.current = true;
     setSirPosition({
-      x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 190), next.x)),
-      y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 300), next.y))
+      x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 143), next.x)),
+      y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 189), next.y))
     });
   }
 
@@ -1179,8 +1178,8 @@ function App() {
     const bounds = event.currentTarget.getBoundingClientRect();
     const pointerX = event.clientX - bounds.left;
     const pointerY = event.clientY - bounds.top;
-    const nextX = Math.max(-1, Math.min(1, (pointerX - (sirPosition.x + 95)) / 150));
-    const nextY = Math.max(-1, Math.min(1, (pointerY - (sirPosition.y + 155)) / 145));
+    const nextX = Math.max(-1, Math.min(1, (pointerX - (sirPosition.x + 71.5)) / 112));
+    const nextY = Math.max(-1, Math.min(1, (pointerY - (sirPosition.y + 104)) / 110));
     setSirGaze((current) =>
       Math.abs(current.x - nextX) < .035 && Math.abs(current.y - nextY) < .035
         ? current
@@ -1249,6 +1248,11 @@ function App() {
             <button className="drawing-action new-drawing-action" type="button" onClick={newDrawing}><Icon name="plus"/><span>New drawing</span></button>
             <button className="drawing-action" type="button" onClick={() => { setDrawingsOpen(true); setProfileOpen(false); setWorkspaceMenuOpen(false); }}><Icon name="file"/><span>Drawings</span><small>{workspace.drawings.length}</small></button>
             <button className="drawing-action save-drawing-action" type="button" onClick={saveDrawing}><Icon name="check"/><span>Save</span></button>
+            <span className={"save-indicator " + (status === "Saving…" ? "saving" : status === "Storage full" ? "error" : "saved")}
+              role="status" aria-live="polite" title={status}>
+              <i/>
+              <span>{status === "Saving…" ? "Saving" : status === "Storage full" ? "Storage full" : "Saved"}</span>
+            </span>
           </div>
           <div className="workspace-menu-wrap" ref={workspaceMenuRef}>
             <button
@@ -1450,7 +1454,6 @@ function App() {
 
           <SirVibes
             mood={sirMood}
-            line={sirLine}
             voiceActive={voiceActive}
             voiceLevel={sirMouthLevel}
             gaze={sirGaze}
@@ -1459,11 +1462,8 @@ function App() {
             onTalkToggle={toggleSirVoice}
           />
 
-          <div className="board-context">
-            <span className="context-dot"/>
-            <span>ONE CONTINUOUS CANVAS</span>
-            <span className="context-divider">/</span>
-            <span>{workspace.title} · {workspace.board.elements.length} objects · {status}</span>
+          <div className="board-context" aria-label="Current drawing name">
+            {workspace.title.trim() || "Untitled drawing"}
           </div>
 
           {workspaceMode === "voice" && (
