@@ -17,7 +17,7 @@ The application uses Firebase Authentication and Cloud Firestore for application
 
 - React 18 + TypeScript + Vite
 - Firebase JavaScript SDK (modular API), Authentication and Cloud Firestore
-- Node.js 22 server / Vercel function
+- Node.js 24 server / Vercel function
 - OpenRouter chat completions (server-side API key)
 - Browser SpeechRecognition and SpeechSynthesis where supported
 
@@ -55,7 +55,7 @@ For Vercel, configure the four VITE_FIREBASE_* values as build environment varia
 
 ## Run locally
 
-Requirements: Node.js 22.x.
+Requirements: Node.js 24.12 or newer (Node 24.x).
 
     npm install
     cp .env.example .env

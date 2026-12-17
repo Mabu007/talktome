@@ -49,4 +49,4 @@ The OpenRouter key is server-side only. The server does not connect to Firestore
 
 ## Local development
 
-Use Node.js 22.x, configure .env, enable Firebase Email/Password auth, create Firestore and publish firestore.rules. See the repository README for the exact setup.
+Use Node.js 24.12 or newer, configure .env, enable Firebase Email/Password auth, create Firestore and publish firestore.rules. See the repository README for the exact setup.
