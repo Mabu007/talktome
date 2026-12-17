@@ -235,7 +235,13 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
     }
 
     if (!upstream.ok) {
-      const detail = (await upstream.text()).slice(0, 1000);
+      clearTimeout(firstTokenTimer);
+      let detail = "";
+      try {
+        detail = (await upstream.text()).slice(0, 1000);
+      } catch {
+        detail = "The provider did not return an error body.";
+      }
       lastError = "Model " + (modelIndex + 1) + " returned " + upstream.status + ": " + detail;
       continue;
     }
