@@ -76,6 +76,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     });
 
     this.context = new AudioContext();
+    if (this.context.state !== "running") await this.context.resume();
     const source = this.context.createMediaStreamSource(this.stream);
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = 512;
@@ -87,22 +88,27 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
 
     if (mode === "hosted") {
       if (!hostedEnabled) {
-        this.options.onError("Hosted STT is not configured. Add STT_BASE_URL, STT_API_KEY and STT_MODEL on the server.");
-      } else if (typeof MediaRecorder !== "undefined") {
-        this.options.onStatus("Microphone ready · hosted STT enabled");
-      } else {
-        this.options.onError("This browser does not support MediaRecorder for hosted transcription.");
+        await this.stop();
+        throw new Error("Hosted speech recognition is not configured. Use Chrome or configure STT_BASE_URL, STT_API_KEY and STT_MODEL.");
       }
+      if (typeof MediaRecorder === "undefined") {
+        await this.stop();
+        throw new Error("This browser does not support audio recording for hosted transcription.");
+      }
+      this.options.onStatus("Microphone ready · hosted speech recognition");
       return;
     }
 
     const speechWindow = window as SpeechRecognitionWindow;
     const SpeechConstructor = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
     if (!SpeechConstructor) {
-      this.options.onStatus(hostedEnabled
-        ? "Browser speech unavailable · choose Hosted STT in settings"
-        : "Browser speech unavailable · use text input or configure hosted STT");
-      return;
+      if (hostedEnabled && typeof MediaRecorder !== "undefined") {
+        this.mode = "hosted";
+        this.options.onStatus("Browser speech unavailable · using hosted speech recognition");
+        return;
+      }
+      await this.stop();
+      throw new Error("This browser does not support speech recognition. Use Chrome or configure hosted STT.");
     }
 
     const recognition = new SpeechConstructor();
@@ -117,7 +123,13 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
           code === "audio-capture" || code === "language-not-supported") {
         this.recognitionBlocked = true;
         window.clearTimeout(this.restartTimer);
-        this.options.onError("Speech recognition unavailable (" + code + "). Check microphone permission or switch to Hosted STT.");
+        if (hostedEnabled && typeof MediaRecorder !== "undefined" && code !== "audio-capture") {
+          this.speechRecognition = null;
+          this.mode = "hosted";
+          this.options.onStatus("Browser speech unavailable · switching to hosted speech recognition");
+          return;
+        }
+        this.options.onError("Speech recognition unavailable (" + code + "). Check microphone permission or use a supported browser.");
         return;
       }
       if (code !== "no-speech" && code !== "aborted") {
@@ -189,8 +201,8 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     const rms = Math.sqrt(energy / this.timeData.length);
     const echoGuard = this.playbackActive ? 1.55 : 1;
     const threshold = (this.speechActive
-      ? Math.max(0.012, this.noiseFloor * 2.2)
-      : Math.max(0.022, this.noiseFloor * 3.5)) * echoGuard;
+      ? Math.max(0.009, this.noiseFloor * 2.1)
+      : Math.max(0.014, this.noiseFloor * 3.0)) * echoGuard;
     const now = performance.now();
 
     if (rms > threshold) {
@@ -273,11 +285,15 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     }
     if (muted) {
       window.clearTimeout(this.restartTimer);
+      this.speechActive = false;
+      this.aboveThresholdAt = 0;
+      this.belowThresholdAt = 0;
       this.speechRecognition?.stop();
       this.endRecording();
       this.transcriptionController?.abort();
       this.options.onInterim("");
-    } else if (this.active && this.speechRecognition) {
+      this.options.onActivity(false);
+    } else if (this.active && this.speechRecognition && !this.recognitionBlocked) {
       try {
         this.speechRecognition.start();
       } catch {
@@ -300,6 +316,8 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.pendingTranscript = "";
     this.options.onInterim("");
     this.options.onActivity(false);
+    this.aboveThresholdAt = 0;
+    this.belowThresholdAt = 0;
     if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
     this.stream = null;
     if (this.context && this.context.state !== "closed") await this.context.close();
