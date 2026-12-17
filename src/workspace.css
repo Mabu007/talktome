@@ -546,7 +546,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .workspace-mode-button span { display:none; }
   .mode-option { padding:0 7px; }
   .profile-button { width:32px; height:32px; }
-  .floating-chat-card { left:8px !important; top:60px !important; width:calc(100vw - 16px); height:min(470px,calc(100% - 70px)); }
+  .floating-chat-card { width:min(360px,calc(100vw - 32px)); height:min(470px,calc(100% - 32px)); }
   .drawings-modal-backdrop { padding:10px; }
   .drawings-modal { max-height:calc(100vh - 20px); border-radius:14px; }
   .drawings-modal-header { padding:19px 16px 14px; }
