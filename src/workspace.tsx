@@ -767,27 +767,6 @@ function App() {
     return () => { observer?.disconnect(); window.removeEventListener("resize", placeCompanion); };
   }, []);
 
-  async function refreshModels(preferredModel = defaultModel) {
-    setLoadingModels(true);
-    try {
-      const response = await fetch("/api/models");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not fetch models.");
-      const list = (data.models || []) as OpenRouterModel[];
-      setModels(list);
-      setSelectedModel((current) => {
-        if (current && list.some((model) => model.id === current)) return current;
-        if (preferredModel && list.some((model) => model.id === preferredModel)) return preferredModel;
-        return list[0]?.id || "openai/gpt-4o-mini";
-      });
-    } catch {
-      // Model discovery is optional. Local demo mode remains available offline.
-      setModels([]);
-    } finally {
-      setLoadingModels(false);
-    }
-  }
-
   const onCanvasReady = useCallback((api: CanvasApi | null) => {
     apiRef.current = api;
     if (api) {
@@ -827,8 +806,7 @@ function App() {
     if (signature === lastCanvasChangeRef.current) return;
     lastCanvasChangeRef.current = signature;
 
-    if (persistTimer.current) window.clearTimeout(persistTimer.current);
-    setStatus("Saving…");
+    if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
     persistTimer.current = window.setTimeout(() => {
       persistTimer.current = null;
       setWorkspace((previous) => {
@@ -839,7 +817,8 @@ function App() {
         return {
           ...next,
           drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
-            ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt }
+            ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history,
+                chats: next.chats, activeChatId: next.activeChatId, updatedAt }
             : drawing)
         };
       });
@@ -850,43 +829,137 @@ function App() {
     updateCurrent((current) => ({ ...current, messages: [...current.messages, { role: "assistant", content: text }], updatedAt: Date.now() }));
   };
 
-  async function speakVoiceReply(text: string): Promise<void> {
-    const synthesis = window.speechSynthesis;
-    if (!synthesis) throw new Error("This browser does not provide speech synthesis.");
-    const chunks = splitSpeechText(text);
-    if (!chunks.length) return;
+  async function ensurePhonon(): Promise<PhononTtsEngine> {
+    if (phononRef.current) return phononRef.current;
+    if (phononLoadingRef.current) return phononLoadingRef.current;
 
-    // Pause recognition while Sir Vibe speaks so the microphone cannot transcribe its own output.
-    const voice = voiceControllerRef.current;
-    voice?.setMuted(true);
+    const loading = (async () => {
+      const { PhononTTS } = await import("phonon-tts");
+      const engine = await PhononTTS.load({
+        model: "hf://gradium/phonon-31m-en",
+        lang: "en",
+        quant: "q8",
+        device: "auto",
+        threads: "auto",
+        onProgress: ({ loaded, total, cached }) => {
+          if (!voiceActiveRef.current) return;
+          if (cached) setVoiceStatus("Preparing Phonon voice · using cache");
+          else if (total > 0) setVoiceStatus("Loading Phonon voice · " + Math.round((loaded / total) * 100) + "%");
+        }
+      });
+      phononRef.current = engine;
+      if (voiceActiveRef.current) setVoiceStatus("Phonon voice ready · listening");
+      return engine;
+    })();
+
+    phononLoadingRef.current = loading;
+    try {
+      return await loading;
+    } finally {
+      if (phononLoadingRef.current === loading) phononLoadingRef.current = null;
+    }
+  }
+
+  async function playPhononReply(engine: PhononTtsEngine, text: string, signal: AbortSignal): Promise<void> {
+    const audioContext = speechContextRef.current || new AudioContext({ sampleRate: engine.sampleRate });
+    speechContextRef.current = audioContext;
+    if (audioContext.state !== "running") await audioContext.resume();
+    if (signal.aborted) return;
+
+    let scheduledUntil = audioContext.currentTime + 0.025;
+    let playingSources = 0;
+    let streamEnded = false;
+    let finishPlayback: () => void = () => undefined;
+    const playbackDone = new Promise<void>((resolve) => { finishPlayback = resolve; });
+    const checkPlaybackDone = () => {
+      if (streamEnded && playingSources === 0) finishPlayback();
+    };
+    const abortPlayback = () => finishPlayback();
+    signal.addEventListener("abort", abortPlayback, { once: true });
+
+    const speech = engine.stream(splitSpeechText(text).join(" "), { signal });
+    try {
+      for await (const pcm of speech) {
+        if (signal.aborted) break;
+        const buffer = audioContext.createBuffer(1, pcm.length, engine.sampleRate);
+        buffer.getChannelData(0).set(pcm);
+        const source = audioContext.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioContext.destination);
+        playingSources += 1;
+        source.onended = () => {
+          playingSources = Math.max(0, playingSources - 1);
+          checkPlaybackDone();
+        };
+        const startAt = Math.max(scheduledUntil, audioContext.currentTime + 0.01);
+        source.start(startAt);
+        scheduledUntil = startAt + buffer.duration;
+        setSirMood("speaking");
+        setVoiceStatus("Sir Vibe is speaking · Phonon 31M");
+      }
+    } finally {
+      streamEnded = true;
+      checkPlaybackDone();
+      signal.removeEventListener("abort", abortPlayback);
+    }
+    if (!signal.aborted) await playbackDone;
+    await speech.done;
+  }
+
+  async function speakWithBrowserFallback(text: string): Promise<void> {
+    const synthesis = window.speechSynthesis;
+    if (!synthesis) throw new Error("Phonon could not start and browser speech synthesis is unavailable.");
     synthesis.cancel();
     const availableVoices = synthesis.getVoices();
     const preferredVoice = availableVoices.find((item) => item.lang.toLowerCase() === "en-za") ||
       availableVoices.find((item) => item.lang.toLowerCase().startsWith("en-"));
+    for (const chunk of splitSpeechText(text)) {
+      if (!voiceActiveRef.current) break;
+      await new Promise<void>((resolve, reject) => {
+        const utterance = new SpeechSynthesisUtterance(chunk);
+        utterance.lang = "en-ZA";
+        utterance.rate = 1;
+        utterance.pitch = 1;
+        if (preferredVoice) utterance.voice = preferredVoice;
+        utterance.onstart = () => setSirMood("speaking");
+        utterance.onend = () => resolve();
+        utterance.onerror = (event) => {
+          if (event.error === "canceled" || event.error === "interrupted") resolve();
+          else reject(new Error("Browser speech playback failed: " + event.error));
+        };
+        synthesis.speak(utterance);
+      });
+    }
+  }
+
+  async function speakVoiceReply(text: string): Promise<void> {
+    if (!splitSpeechText(text).length) return;
+    const voice = voiceControllerRef.current;
+    const controller = new AbortController();
+    speechAbortRef.current?.abort();
+    speechAbortRef.current = controller;
+    voice?.setMuted(true);
+    window.speechSynthesis?.cancel();
 
     try {
-      for (const chunk of chunks) {
-        if (!voiceActiveRef.current) break;
-        await new Promise<void>((resolve, reject) => {
-          const utterance = new SpeechSynthesisUtterance(chunk);
-          utterance.lang = "en-ZA";
-          utterance.rate = 1;
-          utterance.pitch = 1;
-          if (preferredVoice) utterance.voice = preferredVoice;
-          utterance.onstart = () => {
-            setSirMood("speaking");
-            setVoiceStatus("Sir Vibe is speaking…");
-          };
-          utterance.onend = () => resolve();
-          utterance.onerror = (event) => {
-            if (event.error === "canceled" || event.error === "interrupted") resolve();
-            else reject(new Error("Browser speech playback failed: " + event.error));
-          };
-          synthesis.speak(utterance);
-        });
+      const engine = await ensurePhonon();
+      if (controller.signal.aborted) return;
+      await playPhononReply(engine, text, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const audioContext = speechContextRef.current;
+      speechContextRef.current = null;
+      if (audioContext && audioContext.state !== "closed") void audioContext.close();
+      setVoiceStatus("Phonon unavailable · using browser voice");
+      try {
+        await speakWithBrowserFallback(text);
+      } catch (fallbackError) {
+        throw new Error(fallbackError instanceof Error ? fallbackError.message
+          : error instanceof Error ? error.message : "Speech output failed.");
       }
     } finally {
-      if (voiceActiveRef.current) {
+      if (speechAbortRef.current === controller) speechAbortRef.current = null;
+      if (voiceActiveRef.current && !controller.signal.aborted) {
         voice?.setMuted(false);
         setVoiceStatus("Listening · speak naturally");
       }
@@ -916,7 +989,6 @@ function App() {
     ];
     updateCurrent((session) => ({
       ...session,
-      title: session.title === "Untitled drawing" ? prompt.replace(/\s+/g, " ").slice(0, 42) : session.title,
       updatedAt: Date.now(),
       messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
       history
@@ -925,7 +997,7 @@ function App() {
     let completed = false;
     let spokenReply = "";
     try {
-      if (!providerConfigured) {
+      if (!llmConfigured) {
         spokenReply = runLocalDemoAgent(prompt, api);
         history.push({ role: "assistant", content: spokenReply });
         updateCurrent((session) => ({
@@ -956,7 +1028,7 @@ function App() {
       for (let round = 0; round < 5; round += 1) {
         let responseText = "";
         let calls: ToolCall[] = [];
-        await streamCompletion(history, selectedModel || defaultModel || "openai/gpt-4o-mini", controller.signal, (message) => {
+        await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
             const previousText = responseText;
             responseText += message.text;
@@ -1029,7 +1101,7 @@ function App() {
       if (!completed && !controller.signal.aborted) {
         history.push({ role: "user", content: "Continue from the tool results and briefly report what changed." });
         let responseText = "";
-        await streamCompletion(history, selectedModel || defaultModel || "openai/gpt-4o-mini", controller.signal, (message) => {
+        await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") responseText += message.text;
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
         }, workspaceContext);
@@ -1296,7 +1368,7 @@ function App() {
 
   async function testLlmConnection() {
     const model = selectedModel || defaultModel || "openai/gpt-4o-mini";
-    if (!providerConfigured) {
+    if (!llmConfigured) {
       setLlmTestStatus("OpenRouter key is not configured.");
       return;
     }
