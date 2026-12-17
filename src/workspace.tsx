@@ -679,20 +679,6 @@ function App() {
     const nextTool = String(appState.activeTool?.type || "selection");
     setActiveTool((current) => current === nextTool ? current : nextTool);
 
-    const zoom = typeof appState.zoom === "number" ? appState.zoom : Number(appState.zoom?.value) || 1;
-    const nextViewport = {
-      scrollX: Number(appState.scrollX) || 0,
-      scrollY: Number(appState.scrollY) || 0,
-      zoom
-    };
-    setViewTransform((current) =>
-      current.scrollX === nextViewport.scrollX &&
-      current.scrollY === nextViewport.scrollY &&
-      current.zoom === nextViewport.zoom
-        ? current
-        : nextViewport
-    );
-
     const safeAppState = {
       viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent",
       currentItemStrokeColor: appState.currentItemStrokeColor,
@@ -723,6 +709,10 @@ function App() {
         board: nextBoard,
         updatedAt: Date.now()
       };
+      if (!next.activeDrawingId) return next;
+      return { ...next, drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
+        ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt: next.updatedAt }
+        : drawing) };
     }), 450);
   }, [currentDrawingId, backgroundMode]);
 
@@ -732,7 +722,7 @@ function App() {
 
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
     const prompt = rawPrompt.trim();
-    if (!prompt || busy || !activeSession) return;
+    if (!prompt || busy) return;
     const api = apiRef.current;
     if (!api) {
       setNotice("The whiteboard is still loading. Try again in a moment.");
@@ -747,14 +737,13 @@ function App() {
     setNotice("");
     const controller = new AbortController();
     abortRef.current = controller;
-    const currentId = activeSession.id;
     const history: LlmMessage[] = [
-      ...activeSession.history,
+      ...workspace.history,
       { role: "user", content: prompt }
     ];
-    updateSession(currentId, (session) => ({
+    updateCurrent((session) => ({
       ...session,
-      title: ["New chat", "New project", "New learning", "Start here"].includes(session.title) ? prompt.replace(/\\s+/g, " ").slice(0, 42) : session.title,
+      title: session.title === "Untitled drawing" ? prompt.replace(/\\s+/g, " ").slice(0, 42) : session.title,
       updatedAt: Date.now(),
       messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
       history
@@ -766,7 +755,7 @@ function App() {
       if (!providerConfigured) {
         spokenReply = runLocalDemoAgent(prompt, api);
         history.push({ role: "assistant", content: spokenReply });
-        updateSession(currentId, (session) => ({
+        updateCurrent((session) => ({
           ...session,
           messages: [
             ...session.messages.slice(0, -1),
@@ -805,7 +794,7 @@ function App() {
           if (message.type === "delta" && typeof message.text === "string") {
             const previousText = responseText;
             responseText += message.text;
-            updateSession(currentId, (session) => {
+            updateCurrent((session) => {
               const next = [...session.messages];
               const last = next[next.length - 1];
               if (last?.role === "assistant" && (last.content === "…" || last.content === previousText)) {
@@ -828,7 +817,7 @@ function App() {
             history.push({ role: "assistant", content: responseText });
             spokenReply = responseText;
           } else {
-            updateSession(currentId, (session) => ({
+            updateCurrent((session) => ({
               ...session,
               messages: session.messages.filter((message: DisplayMessage, index: number) =>
                 !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
@@ -864,7 +853,7 @@ function App() {
           });
         }
 
-        updateSession(currentId, (session) => ({
+        updateCurrent((session) => ({
           ...session,
           history,
           updatedAt: Date.now()
@@ -884,7 +873,7 @@ function App() {
           addActivityMessage(responseText);
         }
       }
-      updateSession(currentId, (session) => ({ ...session, history, updatedAt: Date.now() }));
+      updateCurrent((session) => ({ ...session, history, updatedAt: Date.now() }));
       setNotice("");
 
       if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
@@ -992,51 +981,58 @@ function App() {
     setNotice("Stopped.");
   }
 
-  function createNode(kind: NodeKind = "chat") {
-    const index = sessions.length;
-    const title = kind === "project" ? "New project" : kind === "learning" ? "New learning" : "New chat";
-    const node = makeSession(title, kind, 180 + (index % 3) * 350, 150 + Math.floor(index / 3) * 245);
-    setWorkspace((previous) => ({ ...previous, nodes: [...previous.nodes, node], activeNodeId: node.id }));
-    setNodeCreateOpen(false); setPanel(workspaceMode === "chat" ? "assistant" : null);
-    setNotice(`${kind === "learning" ? "Learning" : kind === "project" ? "Project" : "Chat"} node created.`);
-  }
-  function selectNode(id: string) {
-    if (connectingFromId) { if (connectingFromId !== id) connectNodes(connectingFromId, id); else setConnectingFromId(null); return; }
-    setActiveId(id); setPanel(workspaceMode === "chat" ? "assistant" : null);
-  }
-  function connectNodes(fromId: string, toId: string) {
-    if (fromId === toId) return;
-    setWorkspace((previous) => {
-      const from = previous.nodes.find((node) => node.id === fromId), to = previous.nodes.find((node) => node.id === toId);
-      if (!from || !to) return previous;
-      const groupId = from.groupId || to.groupId || crypto.randomUUID(), mergeGroups = new Set([from.groupId, to.groupId].filter(Boolean));
-      return { ...previous, nodes: previous.nodes.map((node) => {
-        const inGroup = node.id === fromId || node.id === toId || Boolean(node.groupId && mergeGroups.has(node.groupId));
-        if (!inGroup) return node;
-        return { ...node, groupId, connections: node.id === fromId ? Array.from(new Set([...node.connections, toId]))
-          : node.id === toId ? Array.from(new Set([...node.connections, fromId])) : node.connections };
-      }) };
+  function newDrawing() {
+    if (busy) stopGeneration();
+    const fresh = createEmptyWorkspace();
+    setWorkspace((previous) => ({ ...fresh, drawings: previous.drawings }));
+    setPanel(workspaceMode === "chat" ? "assistant" : null);
+    setDrawingsOpen(false);
+    setNotice("New drawing ready.");
+    apiRef.current?.updateScene({
+      elements: [], appState: { viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" }, files: {}
     });
-    setConnectingFromId(null); setActiveId(toId); setNotice("Nodes connected and grouped.");
+    lastCanvasChangeRef.current = "";
   }
-  function toggleNodeHidden(id: string) {
+
+  function saveDrawing() {
+    const id = workspace.activeDrawingId || crypto.randomUUID();
+    const now = Date.now();
+    const drawing: DrawingDocument = {
+      id, title: workspace.title.trim() || "Untitled drawing",
+      createdAt: workspace.createdAt || now, updatedAt: now,
+      board: workspace.board, messages: workspace.messages, history: workspace.history
+    };
+    setWorkspace((previous) => ({
+      ...previous, id, title: drawing.title, activeDrawingId: id, updatedAt: now,
+      drawings: [drawing, ...previous.drawings.filter((item) => item.id !== id)]
+    }));
+    setNotice("Drawing saved on this device.");
+  }
+
+  function openDrawing(id: string) {
+    const drawing = workspace.drawings.find((item) => item.id === id);
+    if (!drawing) return;
+    setWorkspace((previous) => ({
+      ...previous, id: drawing.id, title: drawing.title, activeDrawingId: drawing.id,
+      createdAt: drawing.createdAt, updatedAt: drawing.updatedAt,
+      board: drawing.board, messages: drawing.messages || [], history: drawing.history || []
+    }));
+    setDrawingsOpen(false);
+    setPanel(workspaceMode === "chat" ? "assistant" : null);
+    setNotice("Drawing opened.");
+    lastCanvasChangeRef.current = "";
+  }
+
+  function deleteDrawing(id: string) {
+    if (!window.confirm("Delete this saved drawing? This cannot be undone.")) return;
     setWorkspace((previous) => {
-      const node = previous.nodes.find((item) => item.id === id);
-      const nextActive = node && !node.hidden && previous.activeNodeId === id
-        ? (previous.nodes.find((item) => item.id !== id && !item.hidden)?.id || id) : previous.activeNodeId;
-      return { ...previous, activeNodeId: nextActive, nodes: previous.nodes.map((item) => item.id === id ? { ...item, hidden: !item.hidden } : item) };
+      const drawings = previous.drawings.filter((drawing) => drawing.id !== id);
+      if (previous.activeDrawingId !== id) return { ...previous, drawings };
+      return { ...createEmptyWorkspace(), drawings };
     });
+    setNotice("Drawing deleted.");
   }
-  function deleteNode(id: string) {
-    setWorkspace((previous) => {
-      const remaining = previous.nodes.filter((node) => node.id !== id), nodes = remaining.length ? remaining : [makeSession("Start here", "chat", 180, 160)];
-      const ids = new Set(nodes.map((node) => node.id));
-      return { ...previous, nodes: nodes.map((node) => ({ ...node, connections: node.connections.filter((connected) => ids.has(connected)) })),
-        activeNodeId: previous.activeNodeId === id ? nodes[0].id : previous.activeNodeId };
-    });
-    if (connectingFromId === id) setConnectingFromId(null);
-    setNotice("Node deleted. Existing board content remains on the shared canvas.");
-  }
+
   const activateCanvasTool = useCallback((type: string) => {
     const api = apiRef.current;
     if (!api?.setActiveTool) { pendingToolRef.current = type; setNotice("Connecting to the canvas tools…"); return; }
@@ -1064,10 +1060,7 @@ function App() {
     { type: "eraser", label: "Eraser", icon: "eraser" },
     { type: "hand", label: "Pan", icon: "hand" }
   ];
-  const zoom = viewTransform.zoom || 1;
-  const visibleNodes = sessions.filter((node) => !node.hidden);
-  const nodeScreenPoint = (node: Session) => ({ x: (node.x + viewTransform.scrollX + 116) * zoom, y: (node.y + viewTransform.scrollY + 70) * zoom });
-  const latestAssistantText = [...(activeSession?.messages || [])]
+  const latestAssistantText = [...(workspace.messages || [])]
     .reverse()
     .find((message) => message.role === "assistant" && message.content !== "…" && message.content.trim())?.content || "";
   const sirLine = voiceInterim || (
@@ -1083,6 +1076,7 @@ function App() {
   function moveSirVibes(next: { x: number; y: number }) {
     const stage = stageRef.current;
     if (!stage) return;
+    sirManuallyMovedRef.current = true;
     setSirPosition({
       x: Math.max(8, Math.min(Math.max(8, stage.clientWidth - 190), next.x)),
       y: Math.max(8, Math.min(Math.max(8, stage.clientHeight - 300), next.y))
@@ -1104,12 +1098,29 @@ function App() {
   }
 
   function handleStagePointerLeave() {
-    if (!activeSession || !sirPosition) return;
-    const target = nodeScreenPoint(activeSession);
-    setSirGaze({
-      x: Math.max(-1, Math.min(1, (target.x - (sirPosition.x + 95)) / 160)),
-      y: Math.max(-1, Math.min(1, (target.y - (sirPosition.y + 155)) / 150))
+    setSirGaze({ x: 0, y: 0 });
+  }
+
+  function startChatDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if ((event.target as HTMLElement).closest("button")) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    chatDragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: chatPosition.x, top: chatPosition.y };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveChatDrag(event: React.PointerEvent<HTMLDivElement>) {
+    const start = chatDragRef.current;
+    const stage = stageRef.current;
+    if (!start || start.pointerId !== event.pointerId || !stage) return;
+    setChatPosition({
+      x: Math.max(8, Math.min(stage.clientWidth - 330, start.left + event.clientX - start.x)),
+      y: Math.max(8, Math.min(stage.clientHeight - 150, start.top + event.clientY - start.y))
     });
+  }
+
+  function endChatDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (chatDragRef.current?.pointerId === event.pointerId) chatDragRef.current = null;
   }
 
   function toggleSirVoice() {
