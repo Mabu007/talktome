@@ -1136,6 +1136,13 @@ function App() {
           <span className="brand-name">eSir<span>Vibe</span></span>
         </div>
 
+        <div className="document-title">
+          <input value={workspace.title}
+            onChange={(event) => updateCurrent((current) => ({ ...current, title: event.target.value, updatedAt: Date.now() }))}
+            aria-label="Drawing title" placeholder="Untitled drawing"/>
+          <span className="save-state"><i/> {workspace.activeDrawingId ? "Saved drawing" : "Unsaved drawing"} · {status}</span>
+        </div>
+
         <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
           <div className="tool-group">{toolItems.slice(0, 4).map((tool) => <button key={tool.type} type="button" className={activeTool === tool.type ? "canvas-tool active" : "canvas-tool"} title={tool.label} aria-label={tool.label} aria-pressed={activeTool === tool.type} onClick={() => activateCanvasTool(tool.type)}><Icon name={tool.icon}/></button>)}</div>
           <span className="toolbar-divider"/>
@@ -1145,14 +1152,10 @@ function App() {
         </div>
 
         <div className="header-controls">
-          <div className="node-create-wrap" ref={nodeCreateRef}>
-            <button className="new-node-trigger" type="button" onClick={() => { setNodeCreateOpen((open) => !open); setWorkspaceMenuOpen(false); setProfileOpen(false); }} aria-expanded={nodeCreateOpen}><Icon name="plus"/><span>New node</span><Icon name="chevron"/></button>
-            {nodeCreateOpen && <div className="node-create-menu" role="menu">
-              <div className="popover-kicker">CREATE A NODE</div>
-              <button role="menuitem" onClick={() => createNode("chat")}><Icon name="message"/><span><strong>Chat</strong><small>A conversation with its own context</small></span></button>
-              <button role="menuitem" onClick={() => createNode("project")}><Icon name="board"/><span><strong>Project</strong><small>Work, plan and build something</small></span></button>
-              <button role="menuitem" onClick={() => createNode("learning")}><Icon name="spark"/><span><strong>Learning</strong><small>Explore a topic and build knowledge</small></span></button>
-            </div>}
+          <div className="drawing-actions">
+            <button className="drawing-action new-drawing-action" type="button" onClick={newDrawing}><Icon name="plus"/><span>New drawing</span></button>
+            <button className="drawing-action" type="button" onClick={() => { setDrawingsOpen(true); setProfileOpen(false); setWorkspaceMenuOpen(false); }}><Icon name="file"/><span>Drawings</span><small>{workspace.drawings.length}</small></button>
+            <button className="drawing-action save-drawing-action" type="button" onClick={saveDrawing}><Icon name="check"/><span>Save</span></button>
           </div>
           <div className="workspace-menu-wrap" ref={workspaceMenuRef}>
             <button
@@ -1256,12 +1259,7 @@ function App() {
                   <span><strong>Workspace profile</strong><small>Personal preferences</small></span>
                   <button className="close-panel" onClick={() => setProfileOpen(false)} aria-label="Close profile"><Icon name="close"/></button>
                 </div>
-                <div className="profile-tabs" role="tablist">
-                  <button className={profileTab === "settings" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("settings")}>Settings</button>
-                  <button className={profileTab === "nodes" ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab("nodes")}>Nodes</button>
-                </div>
-
-                {profileTab === "settings" ? (
+                
                   <div className="settings-content profile-settings">
                     <div className="settings-card">
                       <div className="settings-card-title">
@@ -1297,29 +1295,7 @@ function App() {
                       <p className="privacy-description">Your OpenRouter key stays on the server. Board content and messages are sent to the selected model when you use AI. Sessions stay in this browser.</p>
                     </div>
                   </div>
-                ) : (
-                  <div className="sessions-content profile-sessions">
-                    <div className="node-manager-intro">Every chat, project and learning thread lives as a node on this one canvas.</div>
-                    <div className="node-manager-actions">
-                      <button className="new-session-button" onClick={() => createNode("chat")}><Icon name="plus"/> Chat</button>
-                      <button className="new-session-button" onClick={() => createNode("project")}><Icon name="plus"/> Project</button>
-                      <button className="new-session-button" onClick={() => createNode("learning")}><Icon name="plus"/> Learning</button>
-                    </div>
-                    <div className="section-caption">ALL NODES · {sessions.length}</div>
-                    <div className="session-list">
-                      {sessions.slice().sort((x, y) => y.updatedAt - x.updatedAt).map((node) => (
-                        <div key={node.id} className={(node.id === activeId ? "session-card selected" : "session-card") + (node.hidden ? " node-hidden" : "")}>
-                          <button className="session-select" onClick={() => { if (node.hidden) toggleNodeHidden(node.id); selectNode(node.id); setProfileOpen(false); }}>
-                            <span className="session-icon"><Icon name={node.kind === "learning" ? "spark" : node.kind === "project" ? "board" : "message"}/></span>
-                            <span className="session-meta"><strong>{node.title}</strong><small>{node.kind.toUpperCase()} · {node.messages.length} messages · {node.hidden ? "Hidden" : "Visible"}{node.groupId ? " · Grouped" : ""}</small></span>
-                          </button>
-                          <button className="session-delete" title={node.hidden ? "Show node" : "Hide node"} onClick={() => toggleNodeHidden(node.id)}><Icon name={node.hidden ? "eye" : "eyeOff"}/></button>
-                          <button className="session-delete" title="Delete node" onClick={() => deleteNode(node.id)}><Icon name="trash"/></button>
-                        </div>
-                      ))}
-                    </div>
-                    <p className="storage-note">Nodes and their conversations are saved locally. The whiteboard itself is shared by every node.</p>
-                  </div>                )}
+
               </div>
             )}
           </div>
@@ -1364,37 +1340,8 @@ function App() {
             />
           </div>
 
-          <div className="semantic-node-overlay" aria-label="Semantic workspace nodes">
-            <svg className="semantic-node-edges" aria-hidden="true">
-              {visibleNodes.flatMap((node) => node.connections.filter((id) => node.id.localeCompare(id) < 0).map((id) => {
-                const target = visibleNodes.find((item) => item.id === id);
-                if (!target) return null;
-                const p1 = nodeScreenPoint(node), p2 = nodeScreenPoint(target);
-                return <line key={node.id + ":" + id} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y}/>;
-              }))}
-            </svg>
-            {visibleNodes.map((node) => <article key={node.id}
-              className={"semantic-node" + (node.id === activeId ? " selected" : "") + (connectingFromId === node.id ? " connecting" : "")}
-              style={{ left: (node.x + viewTransform.scrollX) * zoom, top: (node.y + viewTransform.scrollY) * zoom, transform: `scale(${zoom})` }}
-              onClick={() => selectNode(node.id)} role="button" tabIndex={0}
-              aria-label={`Open ${node.kind} node ${node.title}`}
-              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(node.id); } }}>
-              <div className="semantic-node-head">
-                <span className={"semantic-node-kind kind-" + node.kind}>{node.kind === "project" ? "PROJECT" : node.kind === "learning" ? "LEARNING" : "CHAT"}</span>
-                {node.groupId && <span className="semantic-node-group">GROUP</span>}
-                <span className="semantic-node-spacer"/>
-                <button title="Hide node" aria-label="Hide node" onClick={(event) => { event.stopPropagation(); toggleNodeHidden(node.id); }}><Icon name="eyeOff"/></button>
-                <button title="Delete node" aria-label="Delete node" onClick={(event) => { event.stopPropagation(); deleteNode(node.id); }}><Icon name="trash"/></button>
-              </div>
-              <strong className="semantic-node-title">{node.title}</strong>
-              <span className="semantic-node-meta">{node.messages.length} messages · updated {new Date(node.updatedAt).toLocaleDateString()}</span>
-              <div className="semantic-node-foot"><span>{node.id === activeId ? "ACTIVE" : "OPEN NODE"}</span>
-                <button onClick={(event) => { event.stopPropagation(); if (connectingFromId === node.id) setConnectingFromId(null); else { setConnectingFromId(node.id); setNotice("Choose another node to connect and group it."); } }}>{connectingFromId === node.id ? "Cancel" : "Connect"}</button>
-              </div>
-            </article>)}
-          </div>
-
           <video
+            ref={cameraVideoRef}          <video
             ref={cameraVideoRef}
             className={cameraActive ? "presence-camera-preview visible" : "presence-camera-preview"}
             autoPlay
@@ -1422,28 +1369,10 @@ function App() {
 
           <div className="board-context">
             <span className="context-dot"/>
-            <span>ONE CONTINUOUS WORKSPACE</span>
+            <span>ONE CONTINUOUS CANVAS</span>
             <span className="context-divider">/</span>
-            <span>{sessions.length} nodes · {workspace.board.elements.length} objects · {status}</span>
+            <span>{workspace.title} · {workspace.board.elements.length} objects · {status}</span>
           </div>
-
-          {workspaceMode === "chat" && (
-            <form className="quick-prompt" onSubmit={submitPrompt}>
-              <div className="prompt-mark"><Icon name="spark"/></div>
-              <input
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                placeholder="Ask AI to explain, draw, organise or brainstorm…"
-                aria-label="Ask the AI assistant"
-                disabled={busy}
-              />
-              {busy ? (
-                <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
-              ) : (
-                <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
-              )}
-            </form>
-          )}
 
           {workspaceMode === "voice" && (
             <div className="voice-dock">
@@ -1458,43 +1387,98 @@ function App() {
             </div>
           )}
 
+          {panel === "assistant" && workspaceMode === "chat" && (
+            <aside className="side-panel floating-chat-card" style={{ left: chatPosition.x, top: chatPosition.y }}>
+              <div className="side-panel-header chat-card-drag-handle"
+                onPointerDown={startChatDrag} onPointerMove={moveChatDrag}
+                onPointerUp={endChatDrag} onPointerCancel={endChatDrag}>
+                <div>
+                  <div className="panel-kicker">YOUR VISUAL LEARNING COMPANION</div>
+                  <h2>Chat with Sir Vibe</h2>
+                </div>
+                <button className="close-panel" onPointerDown={(event) => event.stopPropagation()}
+                  onClick={() => setPanel(null)} aria-label="Close chat panel"><Icon name="close"/></button>
+              </div>
+              <div className="chat-feed">
+                {(workspace.messages || []).length === 0 && (
+                  <div className="empty-chat">
+                    <span className="empty-icon"><Icon name="board"/></span>
+                    <strong>Think out loud.</strong>
+                    <p>Ask a question, work through a maths problem, or ask Sir Vibe to draw an explanation on the canvas.</p>
+                    <div className="suggestion-list">
+                      <button type="button" onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant <Icon name="arrow"/></button>
+                      <button type="button" onClick={() => setDraft("Teach me the quadratic formula step by step and draw the working.")}>Work through a maths problem <Icon name="arrow"/></button>
+                      <button type="button" onClick={() => setDraft("Explain photosynthesis with a labelled diagram.")}>Explain a topic visually <Icon name="arrow"/></button>
+                    </div>
+                  </div>
+                )}
+                {(workspace.messages || []).map((message: DisplayMessage, index: number) => (
+                  <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
+                    <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
+                    <div className="message-text">{message.content}</div>
+                  </div>
+                ))}
+                {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
+                <div ref={messagesEndRef}/>
+              </div>
+              <form className="quick-prompt chat-card-composer" onSubmit={submitPrompt}>
+                <div className="prompt-mark"><Icon name="spark"/></div>
+                <input value={draft} onChange={(event) => setDraft(event.target.value)}
+                  placeholder="Ask, solve, explain or draw…" aria-label="Ask Sir Vibe" disabled={busy}/>
+                {busy ? (
+                  <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
+                ) : (
+                  <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
+                )}
+              </form>
+            </aside>
+          )}
+
           {notice && <div className="toast-notice" role="status">{notice}</div>}
         </div>
 
-        {panel === "assistant" && workspaceMode === "chat" && (
-          <aside className="side-panel">
-            <div className="side-panel-header">
-              <div>
-                <div className="panel-kicker">YOUR CONVERSATION</div>
-                <h2>Chat</h2>
-              </div>
-              <button className="close-panel" onClick={() => setPanel(null)} aria-label="Close chat panel"><Icon name="close"/></button>
-            </div>
-            <div className="chat-feed">
-              {(activeSession?.messages || []).length === 0 && (
-                <div className="empty-chat">
-                  <span className="empty-icon"><Icon name="board"/></span>
-                  <strong>Think out loud.</strong>
-                  <p>I can map ideas, create flowcharts, explain concepts and organise your thinking visually.</p>
-                  <div className="suggestion-list">
-                    <button onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant flowchart <Icon name="arrow"/></button>
-                    <button onClick={() => setDraft("Teach me the basics of machine learning using a visual diagram.")}>Teach me with a diagram <Icon name="arrow"/></button>
-                    <button onClick={() => setDraft("Help me organise my next project into clear steps.")}>Plan a project <Icon name="arrow"/></button>
-                  </div>
-                </div>
-              )}
-              {(activeSession?.messages || []).map((message: DisplayMessage, index: number) => (
-                <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
-                  <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
-                  <div className="message-text">{message.content}</div>
-                </div>
-              ))}
-              {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
-              <div ref={messagesEndRef}/>
-            </div>
-          </aside>
-        )}
+
       </section>
+      {drawingsOpen && (
+        <div className="drawings-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDrawingsOpen(false); }}>
+          <section className="drawings-modal" role="dialog" aria-modal="true" aria-labelledby="drawings-modal-title">
+            <header className="drawings-modal-header">
+              <div>
+                <span className="panel-kicker">YOUR WORKSPACE</span>
+                <h2 id="drawings-modal-title">Saved drawings</h2>
+                <p>Open a drawing to continue working. Changes are saved automatically once a drawing is saved.</p>
+              </div>
+              <button className="close-panel" onClick={() => setDrawingsOpen(false)} aria-label="Close saved drawings"><Icon name="close"/></button>
+            </header>
+            <div className="drawings-modal-actions">
+              <button className="new-drawing-action" onClick={newDrawing}><Icon name="plus"/> New drawing</button>
+              <span>{workspace.drawings.length} saved {workspace.drawings.length === 1 ? "drawing" : "drawings"}</span>
+            </div>
+            <div className="drawings-list">
+              {workspace.drawings.length === 0 ? (
+                <div className="drawings-empty">
+                  <span className="empty-icon"><Icon name="file"/></span>
+                  <strong>No saved drawings yet</strong>
+                  <p>Create something on the canvas, then press Save to keep it here.</p>
+                </div>
+              ) : workspace.drawings.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((drawing) => (
+                <article className={"drawing-card" + (drawing.id === workspace.activeDrawingId ? " active" : "")} key={drawing.id}>
+                  <button className="drawing-card-open" onClick={() => openDrawing(drawing.id)}>
+                    <span className="drawing-card-icon"><Icon name="board"/></span>
+                    <span className="drawing-card-copy">
+                      <strong>{drawing.title || "Untitled drawing"}</strong>
+                      <small>{drawing.board?.elements?.length || 0} objects · Edited {new Date(drawing.updatedAt).toLocaleString()}</small>
+                    </span>
+                    <span className="drawing-open-label">{drawing.id === workspace.activeDrawingId ? "OPEN" : "OPEN DRAWING"}</span>
+                  </button>
+                  <button className="drawing-delete" onClick={() => deleteDrawing(drawing.id)}
+                    aria-label={"Delete " + drawing.title} title="Delete drawing"><Icon name="trash"/></button>
+                </article>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
