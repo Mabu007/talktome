@@ -573,3 +573,47 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .drawing-rename, .drawing-rename-save, .drawing-rename-cancel, .drawing-delete { width:27px; height:27px; flex-basis:27px; }
   .drawing-rename-input { width:100%; font-size:10px; }
 }
+
+
+/* The board label shows only the current drawing name. */
+.board-context {
+  max-width: min(360px, calc(100% - 28px));
+  height: 30px;
+  padding: 0 12px;
+  overflow: hidden;
+  color: #4b4a53;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  line-height: 1;
+  text-transform: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Honest, immediate local-save feedback beside the Save action. */
+.save-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 1px;
+  color: #6f9b83;
+  font-size: 8px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.save-indicator i {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: #75b48f;
+}
+.save-indicator.saving { color: #9b8956; }
+.save-indicator.saving i { background: #d4b45d; animation: pulse 1s ease-in-out infinite; }
+.save-indicator.error { color: #b24f54; }
+.save-indicator.error i { background: #c85f65; }
+@media (max-width: 560px) {
+  .save-indicator { width: 8px; overflow: hidden; gap: 0; font-size: 0; }
+  .save-indicator i { width: 7px; height: 7px; flex-basis: 7px; }
+}
