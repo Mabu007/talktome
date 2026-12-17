@@ -1161,6 +1161,38 @@ function App() {
     await processPrompt(draft, false);
   }
 
+  function startNewChat() {
+    if (busyRef.current) stopGeneration();
+    const chat = createEmptyChat();
+    updateCurrent((current) => ({
+      ...current,
+      chats: [chat, ...current.chats],
+      activeChatId: chat.id,
+      messages: [],
+      history: [],
+      updatedAt: Date.now()
+    }));
+    setDraft("");
+    setPanel("assistant");
+    setNotice("New chat started.");
+  }
+
+  function switchChat(chatId: string) {
+    if (chatId === workspace.activeChatId) return;
+    if (busyRef.current) stopGeneration();
+    const chat = workspace.chats.find((item) => item.id === chatId);
+    if (!chat) return;
+    updateCurrent((current) => ({
+      ...current,
+      activeChatId: chat.id,
+      messages: chat.messages,
+      history: chat.history,
+      updatedAt: Date.now()
+    }));
+    setDraft("");
+    setNotice("");
+  }
+
   async function startVoice() {
     if (voiceActiveRef.current) return;
     const voice = voiceControllerRef.current;
@@ -1175,8 +1207,16 @@ function App() {
       voiceActiveRef.current = true;
       setVoiceActive(true);
       setSirMood("listening");
+      try {
+        const audioContext = speechContextRef.current || new AudioContext({ sampleRate: 24000 });
+        speechContextRef.current = audioContext;
+        if (audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
+      } catch { /* Browser speech synthesis remains available as a fallback. */ }
+      void ensurePhonon().catch(() => {
+        if (voiceActiveRef.current) setVoiceStatus("Phonon unavailable · browser voice fallback ready");
+      });
       await voice.start("browser", sttConfigured);
-      setVoiceStatus("Listening · speak naturally");
+      setVoiceStatus(phononRef.current ? "Listening · Phonon voice ready" : "Listening · preparing Phonon voice");
     } catch (error) {
       voiceActiveRef.current = false;
       setVoiceActive(false);
@@ -1191,7 +1231,12 @@ function App() {
     setVoiceActive(false);
     voiceQueueRef.current = [];
     setVoiceInterim("");
+    speechAbortRef.current?.abort();
+    speechAbortRef.current = null;
     window.speechSynthesis?.cancel();
+    const speechContext = speechContextRef.current;
+    speechContextRef.current = null;
+    if (speechContext && speechContext.state !== "closed") void speechContext.close();
     await voiceControllerRef.current?.stop();
     setSirMouthLevel(0);
     setSirMood("idle");
@@ -1222,7 +1267,12 @@ function App() {
 
   function stopGeneration() {
     abortRef.current?.abort();
+    speechAbortRef.current?.abort();
+    speechAbortRef.current = null;
     window.speechSynthesis?.cancel();
+    const speechContext = speechContextRef.current;
+    speechContextRef.current = null;
+    if (speechContext && speechContext.state !== "closed") void speechContext.close();
     voiceQueueRef.current = [];
     if (voiceActiveRef.current) voiceControllerRef.current?.setMuted(false);
     setBusy(false);
@@ -1254,7 +1304,8 @@ function App() {
       return {
         ...next,
         drawings: previous.drawings.map((drawing) => drawing.id === currentId
-          ? { ...drawing, board: liveBoard, messages: previous.messages, history: previous.history, updatedAt }
+          ? { ...drawing, board: liveBoard, messages: previous.messages, history: previous.history,
+              chats: previous.chats, activeChatId: previous.activeChatId, updatedAt }
           : drawing)
       };
     });
@@ -1291,14 +1342,18 @@ function App() {
     const drawing: DrawingDocument = {
       id, title: workspace.title.trim() || "Untitled drawing",
       createdAt: workspace.createdAt || now, updatedAt: now,
-      board: liveBoard, messages: workspace.messages, history: workspace.history
+      board: liveBoard, messages: workspace.messages, history: workspace.history,
+      chats: workspace.chats, activeChatId: workspace.activeChatId
     };
     lastCanvasChangeRef.current = JSON.stringify(liveBoard);
-    setStatus("Saving…");
-    setWorkspace((previous) => ({
-      ...previous, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
-      drawings: [drawing, ...previous.drawings.filter((item) => item.id !== id)]
-    }));
+    const nextWorkspace: WorkspaceData = {
+      ...workspace, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
+      drawings: [drawing, ...workspace.drawings.filter((item) => item.id !== id)]
+    };
+    setWorkspace(nextWorkspace);
+    if (workspacePersistTimer.current !== null) window.clearTimeout(workspacePersistTimer.current);
+    workspacePersistTimer.current = null;
+    persistWorkspaceNow(nextWorkspace);
     setNotice("Drawing saved on this device.");
   }
 
@@ -1306,10 +1361,16 @@ function App() {
     if (id !== workspace.activeDrawingId) flushCurrentDrawing();
     const drawing = workspace.drawings.find((item) => item.id === id);
     if (!drawing) return;
+    const chats = restoreChatSessions(drawing.chats, drawing.messages, drawing.history);
+    const activeChatId = drawing.activeChatId && chats.some((chat) => chat.id === drawing.activeChatId)
+      ? drawing.activeChatId
+      : chats[0]?.id || null;
+    const activeChat = chats.find((chat) => chat.id === activeChatId);
     setWorkspace((previous) => ({
       ...previous, id: drawing.id, title: drawing.title, activeDrawingId: drawing.id,
       createdAt: drawing.createdAt, updatedAt: drawing.updatedAt,
-      board: drawing.board, messages: drawing.messages || [], history: drawing.history || []
+      board: drawing.board, chats, activeChatId,
+      messages: activeChat?.messages || [], history: activeChat?.history || []
     }));
     setDrawingsOpen(false);
     setPanel(workspaceMode === "chat" ? "assistant" : null);
