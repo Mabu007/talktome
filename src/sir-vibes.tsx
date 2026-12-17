@@ -89,6 +89,12 @@ export function SirVibes({
               <stop offset=".48" stopColor="#ff3d00"/>
               <stop offset="1" stopColor="#f62908"/>
             </linearGradient>
+            <clipPath id="sirvibes-left-pupil-clip" clipPathUnits="userSpaceOnUse">
+              <ellipse cx="91" cy="174" rx="11.5" ry="18"/>
+            </clipPath>
+            <clipPath id="sirvibes-right-pupil-clip" clipPathUnits="userSpaceOnUse">
+              <ellipse cx="160" cy="174" rx="11.5" ry="18"/>
+            </clipPath>
           </defs>
 
           <g className="sirvibes-flame-shape">
@@ -109,20 +115,25 @@ export function SirVibes({
           <g className="sirvibes-face">
             <g className="sirvibes-eye sirvibes-eye-left">
               <ellipse cx="91" cy="174" rx="28" ry="35" fill="#fff2de"/>
-              <ellipse className="sirvibes-eye-pupil" cx={91 + gazeX * 10} cy={174 + gazeY * 13} rx="11.5" ry="18" fill="#080808"/>
-              <circle cx={87 + gazeX * 10} cy={168 + gazeY * 13} r="3.5" fill="#fff"/>
+              <g className="sirvibes-eye-pupil-track"
+                transform={`translate(${gazeX * 10} ${gazeY * 13})`} clipPath="url(#sirvibes-left-pupil-clip)">
+                <ellipse className="sirvibes-eye-pupil" cx="91" cy="174" rx="11.5" ry="18" fill="#080808"/>
+                <circle className="sirvibes-eye-highlight" cx="87" cy="168" r="3.2" fill="#fff"/>
+              </g>
             </g>
             <g className="sirvibes-eye sirvibes-eye-right">
               <ellipse cx="160" cy="174" rx="28" ry="35" fill="#fff2de"/>
-              <ellipse className="sirvibes-eye-pupil" cx={160 + gazeX * 10} cy={174 + gazeY * 13} rx="11.5" ry="18" fill="#080808"/>
-              <circle cx={156 + gazeX * 10} cy={168 + gazeY * 13} r="3.5" fill="#fff"/>
+              <g className="sirvibes-eye-pupil-track"
+                transform={`translate(${gazeX * 10} ${gazeY * 13})`} clipPath="url(#sirvibes-right-pupil-clip)">
+                <ellipse className="sirvibes-eye-pupil" cx="160" cy="174" rx="11.5" ry="18" fill="#080808"/>
+                <circle className="sirvibes-eye-highlight" cx="156" cy="168" r="3.2" fill="#fff"/>
+              </g>
             </g>
             <g className="sirvibes-mouth">
               <ellipse className="sirvibes-mouth-open" cx="130" cy="227" rx="21" ry={mouthHeight}
                 fill="#050505" opacity={mouthOpen ? 1 : 0}/>
-              <ellipse className="sirvibes-mouth-rest" cx="130" cy="227"
-                rx={mood === "confused" ? 18 : 24} ry={mood === "confused" ? 6 : 8}
-                fill="#050505" transform="rotate(-9 130 227)"
+              <path className="sirvibes-mouth-rest" d="M112 225 Q130 238 148 225"
+                fill="none" stroke="#302018" strokeWidth="5.5" strokeLinecap="round"
                 opacity={mouthOpen || mood === "happy" ? 0 : 1}/>
               <path className="sirvibes-mouth-smile" d="M106 222 Q130 245 154 220"
                 fill="none" stroke="#050505" strokeWidth="9" strokeLinecap="round"
