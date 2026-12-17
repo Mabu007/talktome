@@ -870,6 +870,7 @@ function App() {
         model: "hf://gradium/phonon-31m-en",
         lang: "en",
         quant: "q8",
+        cache: true,
         device: "auto",
         threads: "auto",
         onProgress: ({ loaded, total, cached }) => {
@@ -1788,6 +1789,13 @@ function App() {
                       <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
                       <div className="setting-row"><span>Background</span><strong>{backgroundMode[0].toUpperCase() + backgroundMode.slice(1)}</strong></div>
                       <div className="setting-row"><span>Autosave</span><strong>After you pause · this browser</strong></div>
+                    </div>
+                    <div className="settings-card">
+                      <div className="setting-section-title">LOCAL MODELS</div>
+                      <p className="privacy-description">Prepare or refresh the speech, voice and visual-presence models stored in this browser.</p>
+                      <button type="button" className="setup-again-button" onClick={() => { setProfileOpen(false); setSetupOpen(true); setSetupError(""); }}>
+                        <Icon name="download"/> Prepare local models
+                      </button>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">PRIVACY</div>
