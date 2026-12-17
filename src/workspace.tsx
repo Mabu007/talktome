@@ -852,7 +852,7 @@ function App() {
         onProgress: ({ loaded, total, cached }) => {
           if (!voiceActiveRef.current) return;
           if (cached) setVoiceStatus("Preparing Phonon voice · using cache");
-          else if (total > 0) setVoiceStatus("Loading Phonon voice · " + Math.round((loaded / total) * 100) + "%");
+          else if (typeof total === "number" && total > 0) setVoiceStatus("Loading Phonon voice · " + Math.round((loaded / total) * 100) + "%");
         }
       });
       phononRef.current = engine;
