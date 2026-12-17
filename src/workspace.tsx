@@ -27,11 +27,6 @@ type LlmMessage = {
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 };
 type BoardState = { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
-type DisplayMessage = { role: "user" | "assistant"; content: string };
-type LlmMessage = {
-  role: "user" | "assistant" | "tool"; content: string | null; tool_call_id?: string;
-  tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
-};
 type DrawingDocument = {
   id: string; title: string; createdAt: number; updatedAt: number;
   board: BoardState; messages: DisplayMessage[]; history: LlmMessage[];
@@ -69,21 +64,15 @@ function loadWorkspace(): WorkspaceData {
     if (raw) {
       const saved = JSON.parse(raw);
       if (saved && saved.board) {
-        const oldConversation = Array.isArray(saved.nodes)
-          ? saved.nodes.find((item: any) => item.id === saved.activeNodeId) || saved.nodes[0] : null;
-        const base = createEmptyWorkspace(typeof saved.title === "string" ? saved.title :
-          typeof oldConversation?.title === "string" ? oldConversation.title : "Untitled drawing");
+        const base = createEmptyWorkspace(typeof saved.title === "string" ? saved.title : "Untitled drawing");
         return {
           ...base, id: typeof saved.id === "string" ? saved.id : base.id,
-          title: typeof saved.title === "string" ? saved.title :
-            typeof oldConversation?.title === "string" ? oldConversation.title : base.title,
+          title: typeof saved.title === "string" ? saved.title : base.title,
           activeDrawingId: typeof saved.activeDrawingId === "string" ? saved.activeDrawingId : null,
           createdAt: Number(saved.createdAt) || base.createdAt, updatedAt: Number(saved.updatedAt) || base.updatedAt,
           drawings: Array.isArray(saved.drawings) ? saved.drawings.filter((item: any) => item && typeof item.id === "string" && item.board) : [],
-          messages: Array.isArray(saved.messages) ? saved.messages :
-            Array.isArray(oldConversation?.messages) ? oldConversation.messages : [],
-          history: Array.isArray(saved.history) ? saved.history :
-            Array.isArray(oldConversation?.history) ? oldConversation.history : [],
+          messages: Array.isArray(saved.messages) ? saved.messages : [],
+          history: Array.isArray(saved.history) ? saved.history : [],
           board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [],
             appState: saved.board.appState || {}, files: saved.board.files || {} }
         };
@@ -426,7 +415,6 @@ function App() {
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [activeTool, setActiveTool] = useState("selection");
-  const [viewTransform, setViewTransform] = useState({ scrollX: 0, scrollY: 0, zoom: 1 });
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("Microphone off");
   const [voiceInterim, setVoiceInterim] = useState("");
@@ -704,15 +692,15 @@ function App() {
     setStatus("Saving…");
     persistTimer.current = window.setTimeout(() => setWorkspace((previous) => {
       if (JSON.stringify(previous.board) === signature) return previous;
-      return {
-        ...previous,
-        board: nextBoard,
-        updatedAt: Date.now()
-      };
+      const updatedAt = Date.now();
+      const next = { ...previous, board: nextBoard, updatedAt };
       if (!next.activeDrawingId) return next;
-      return { ...next, drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
-        ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt: next.updatedAt }
-        : drawing) };
+      return {
+        ...next,
+        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
+          ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt }
+          : drawing)
+      };
     }), 450);
   }, [currentDrawingId, backgroundMode]);
 
@@ -997,13 +985,19 @@ function App() {
   function saveDrawing() {
     const id = workspace.activeDrawingId || crypto.randomUUID();
     const now = Date.now();
+    const api = apiRef.current;
+    const liveBoard: BoardState = api ? {
+      elements: api.getSceneElements(),
+      appState: { ...workspace.board.appState, viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" },
+      files: api.getFiles()
+    } : workspace.board;
     const drawing: DrawingDocument = {
       id, title: workspace.title.trim() || "Untitled drawing",
       createdAt: workspace.createdAt || now, updatedAt: now,
-      board: workspace.board, messages: workspace.messages, history: workspace.history
+      board: liveBoard, messages: workspace.messages, history: workspace.history
     };
     setWorkspace((previous) => ({
-      ...previous, id, title: drawing.title, activeDrawingId: id, updatedAt: now,
+      ...previous, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
       drawings: [drawing, ...previous.drawings.filter((item) => item.id !== id)]
     }));
     setNotice("Drawing saved on this device.");
