@@ -1427,50 +1427,6 @@ function App() {
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not activate that canvas tool."); }
   }, []);
 
-  async function testLlmConnection() {
-    const model = selectedModel || defaultModel || "openai/gpt-4o-mini";
-    if (!llmConfigured) {
-      setLlmTestStatus("OpenRouter key is not configured.");
-      return;
-    }
-    setTestingLlm(true);
-    setLlmTestStatus("Testing " + model + "…");
-    let reply = "";
-    let canvasToolConfirmed = false;
-    const controller = new AbortController();
-    try {
-      await streamCompletion(
-        [{ role: "user", content: "For this connection test, you MUST call board_create_text exactly once with text 'AI connection verified', x 0 and y 0. Do not draw anything else and do not answer before making that tool call." }],
-        model,
-        controller.signal,
-        (event) => {
-          if (event.type === "delta" && typeof event.text === "string") reply += event.text;
-          if (event.type === "tool_calls" && Array.isArray(event.calls)) {
-            canvasToolConfirmed = event.calls.some((call: ToolCall) => call.name === "board_create_text");
-          }
-          if (event.type === "error") throw new Error(event.message || "The model request failed.");
-        },
-        ""
-      );
-      if (!canvasToolConfirmed) {
-        throw new Error(reply.trim()
-          ? "Chat is responding, but this model did not return the required canvas tool call. Choose another tool-capable model."
-          : "The model returned no text or canvas tool call.");
-      }
-      setLlmTestStatus("Connected · chat and canvas tools · " + model);
-    } catch (error) {
-      setLlmTestStatus(error instanceof Error ? error.message : "AI connection test failed.");
-    } finally {
-      setTestingLlm(false);
-    }
-  }
-
-  const filteredModels = useMemo(() => {
-    const query = modelSearch.trim().toLowerCase();
-    if (!query) return models;
-    return models.filter((model) => (model.name + " " + model.id).toLowerCase().includes(query));
-  }, [models, modelSearch]);
-
   const toolItems = [
     { type: "selection", label: "Select", icon: "cursor" },
     { type: "rectangle", label: "Rectangle", icon: "square" },
@@ -1551,8 +1507,13 @@ function App() {
         <div className="document-title">
           <input value={workspace.title}
             onChange={(event) => updateCurrent((current) => ({ ...current, title: event.target.value, updatedAt: Date.now() }))}
-            aria-label="Drawing title" placeholder="Untitled drawing"/>
-          <span className="save-state"><i/> {workspace.activeDrawingId ? "Saved drawing" : "Unsaved drawing"} · {status}</span>
+            onBlur={() => {
+              const title = workspace.title.trim() || "Untitled drawing";
+              if (title !== workspace.title) updateCurrent((current) => ({ ...current, title, updatedAt: Date.now() }));
+            }}
+            onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            aria-label="Drawing name — edit to rename" placeholder="Untitled drawing"/>
+          <span className="save-state"><i/> Drawing name</span>
         </div>
 
         <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
@@ -1679,41 +1640,20 @@ function App() {
                 
                   <div className="settings-content profile-settings">
                     <div className="settings-card">
-                      <div className="settings-card-title">
-                        <span className="provider-mark">O</span>
-                        <div><strong>OpenRouter</strong><small>Language model provider</small></div>
-                        <span className={providerConfigured ? "connection-state online" : "connection-state"}>{providerConfigured ? "Connected" : "Local demo"}</span>
-                      </div>
-                      {!providerConfigured && (
-                        <div className="configuration-warning">
-                          Local demo is active. The whiteboard, Sir Vibe and built-in diagram agent work now without credentials. Add an OpenRouter key later for full AI conversations and model selection.
-                        </div>
-                      )}
-                      <label className="setting-label" htmlFor="model-search">Find a model</label>
-                      <input id="model-search" className="model-search" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Search model name or provider…"/>
-                      <label className="setting-label" htmlFor="model-select">Active language model</label>
-                      <select id="model-select" className="model-select" value={selectedModel} onChange={(event) => setSelectedModel(event.target.value)}>
-                        {selectedModel && !models.some((model) => model.id === selectedModel) && <option value={selectedModel}>{selectedModel}</option>}
-                        {filteredModels.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.id}</option>)}
-                      </select>
-                      <div className="model-footnote">{models.length} models with tool-calling support in the catalogue.</div>
-                      <button className="refresh-models" onClick={() => void refreshModels()} disabled={loadingModels}>
-                        {loadingModels ? "Refreshing catalogue…" : "Refresh model catalogue"}
-                      </button>
-                      <button className="test-model-connection" onClick={() => void testLlmConnection()} disabled={!providerConfigured || testingLlm}>
-                        {testingLlm ? "Testing AI connection…" : "Test AI connection"}
-                      </button>
-                      {llmTestStatus && <div className={"model-test-status" + (llmTestStatus.startsWith("Connected") ? " success" : "")} role="status">{llmTestStatus}</div>}
+                      <div className="setting-section-title">AI CONFIGURATION</div>
+                      <p className="privacy-description">The language model, provider and API credentials are configured on the server. The browser does not select a model or receive API keys.</p>
+                      <div className="setting-row"><span>Chat service</span><strong>{llmConfigured ? "Ready" : "Local demo"}</strong></div>
+                      <div className="setting-row"><span>Voice output</span><strong>Phonon 31M · local</strong></div>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">WORKSPACE</div>
                       <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
                       <div className="setting-row"><span>Background</span><strong>{backgroundMode[0].toUpperCase() + backgroundMode.slice(1)}</strong></div>
-                      <div className="setting-row"><span>Autosave</span><strong>On · this browser</strong></div>
+                      <div className="setting-row"><span>Autosave</span><strong>After you pause · this browser</strong></div>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">PRIVACY</div>
-                      <p className="privacy-description">Your OpenRouter key stays on the server. Board content and messages are sent to the selected model when you use AI. Sessions stay in this browser.</p>
+                      <p className="privacy-description">Model credentials stay on the server. Phonon voice output runs on this device after its first model download. Drawings and chats are saved in this browser.</p>
                     </div>
                   </div>
 
@@ -1786,10 +1726,6 @@ function App() {
             onTalkToggle={toggleSirVoice}
           />
 
-          <div className="board-context" aria-label="Current drawing name">
-            {workspace.title.trim() || "Untitled drawing"}
-          </div>
-
           {workspaceMode === "voice" && (
             <div className="voice-dock">
               <button className={voiceActive ? "voice-action active" : "voice-action"} onClick={() => voiceActive ? void stopVoice() : void startVoice()} aria-label={voiceActive ? "Stop voice mode" : "Start voice mode"}>
@@ -1810,43 +1746,82 @@ function App() {
                 onPointerUp={endChatDrag} onPointerCancel={endChatDrag}>
                 <div>
                   <div className="panel-kicker">YOUR VISUAL LEARNING COMPANION</div>
-                  <h2>Chat with Sir Vibe</h2>
+                  <h2>Sir Vibe</h2>
                 </div>
                 <button className="close-panel" onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => setPanel(null)} aria-label="Close chat panel"><Icon name="close"/></button>
               </div>
-              <div className="chat-feed">
-                {(workspace.messages || []).length === 0 && (
-                  <div className="empty-chat">
-                    <span className="empty-icon"><Icon name="board"/></span>
-                    <strong>Think out loud.</strong>
-                    <p>Ask a question, work through a maths problem, or ask Sir Vibe to draw an explanation on the canvas.</p>
-                    <div className="suggestion-list">
-                      <button type="button" onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant <Icon name="arrow"/></button>
-                      <button type="button" onClick={() => setDraft("Teach me the quadratic formula step by step and draw the working.")}>Work through a maths problem <Icon name="arrow"/></button>
-                      <button type="button" onClick={() => setDraft("Explain photosynthesis with a labelled diagram.")}>Explain a topic visually <Icon name="arrow"/></button>
+              <div className="chat-session-layout">
+                <aside className="chat-sessions-pane" aria-label="Chat history">
+                  <div className="chat-sessions-heading">
+                    <span>YOUR CHATS</span>
+                    <button type="button" onClick={startNewChat}><Icon name="plus"/> New</button>
+                  </div>
+                  <div className="chat-session-list">
+                    {workspace.chats.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((chat) => {
+                      const preview = chat.messages[chat.messages.length - 1]?.content || "Start a conversation";
+                      const isActive = chat.id === workspace.activeChatId;
+                      return (
+                        <button
+                          type="button"
+                          key={chat.id}
+                          className={"chat-session-item" + (isActive ? " active" : "")}
+                          onClick={() => switchChat(chat.id)}
+                          aria-current={isActive ? "page" : undefined}
+                        >
+                          <span className="chat-session-icon"><Icon name="message"/></span>
+                          <span className="chat-session-copy">
+                            <strong>{chat.title || "New chat"}</strong>
+                            <small>{preview}</small>
+                          </span>
+                          {isActive && <i className="chat-session-active-dot"/>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </aside>
+                <section className="chat-conversation-pane" aria-label="Active conversation">
+                  <div className="chat-current-heading">
+                    <div>
+                      <span>ACTIVE CONVERSATION</span>
+                      <strong>{workspace.chats.find((chat) => chat.id === workspace.activeChatId)?.title || "New chat"}</strong>
                     </div>
+                    <small>{workspace.messages.length} {workspace.messages.length === 1 ? "message" : "messages"}</small>
                   </div>
-                )}
-                {(workspace.messages || []).map((message: DisplayMessage, index: number) => (
-                  <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
-                    <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
-                    <div className="message-text">{message.content}</div>
+                  <div className="chat-feed">
+                    {(workspace.messages || []).length === 0 && (
+                      <div className="empty-chat">
+                        <span className="empty-icon"><Icon name="board"/></span>
+                        <strong>Think out loud.</strong>
+                        <p>Ask a question, work through a maths problem, or ask Sir Vibe to draw an explanation on the canvas.</p>
+                        <div className="suggestion-list">
+                          <button type="button" onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant <Icon name="arrow"/></button>
+                          <button type="button" onClick={() => setDraft("Teach me the quadratic formula step by step and draw the working.")}>Work through a maths problem <Icon name="arrow"/></button>
+                          <button type="button" onClick={() => setDraft("Explain photosynthesis with a labelled diagram.")}>Explain a topic visually <Icon name="arrow"/></button>
+                        </div>
+                      </div>
+                    )}
+                    {(workspace.messages || []).map((message: DisplayMessage, index: number) => (
+                      <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
+                        <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
+                        <div className="message-text">{message.content}</div>
+                      </div>
+                    ))}
+                    {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
+                    <div ref={messagesEndRef}/>
                   </div>
-                ))}
-                {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
-                <div ref={messagesEndRef}/>
+                  <form className="quick-prompt chat-card-composer" onSubmit={submitPrompt}>
+                    <div className="prompt-mark"><Icon name="spark"/></div>
+                    <input value={draft} onChange={(event) => setDraft(event.target.value)}
+                      placeholder="Ask, solve, explain or draw…" aria-label="Ask Sir Vibe" disabled={busy}/>
+                    {busy ? (
+                      <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
+                    ) : (
+                      <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
+                    )}
+                  </form>
+                </section>
               </div>
-              <form className="quick-prompt chat-card-composer" onSubmit={submitPrompt}>
-                <div className="prompt-mark"><Icon name="spark"/></div>
-                <input value={draft} onChange={(event) => setDraft(event.target.value)}
-                  placeholder="Ask, solve, explain or draw…" aria-label="Ask Sir Vibe" disabled={busy}/>
-                {busy ? (
-                  <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
-                ) : (
-                  <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
-                )}
-              </form>
             </aside>
           )}
 
