@@ -416,8 +416,6 @@ async function streamCompletion(
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
-  const sessions = workspace.nodes;
-  const activeId = workspace.activeNodeId;
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [selectedModel, setSelectedModel] = useState(readModelPreference);
   const [providerConfigured, setProviderConfigured] = useState(false);
@@ -427,10 +425,7 @@ function App() {
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>(readBackgroundPreference);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [profileTab, setProfileTab] = useState<"settings" | "nodes">("settings");
   const [activeTool, setActiveTool] = useState("selection");
-  const [nodeCreateOpen, setNodeCreateOpen] = useState(false);
-  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
   const [viewTransform, setViewTransform] = useState({ scrollX: 0, scrollY: 0, zoom: 1 });
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("Microphone off");
@@ -447,6 +442,8 @@ function App() {
   const [notice, setNotice] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
+  const [drawingsOpen, setDrawingsOpen] = useState(false);
+  const [chatPosition, setChatPosition] = useState({ x: 24, y: 76 });
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraProviderRef = useRef<CameraPresenceProvider | null>(null);
   const apiRef = useRef<CanvasApi | null>(null);
@@ -455,30 +452,27 @@ function App() {
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const persistTimer = useRef<number | null>(null);
-  const lastSceneRef = useRef<any>(null);
   const lastCanvasChangeRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const sirManuallyMovedRef = useRef(false);
+  const chatDragRef = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
-  const nodeCreateRef = useRef<HTMLDivElement | null>(null);
   const pendingToolRef = useRef<string | null>(null);
   const voiceControllerRef = useRef<VoiceInputController | null>(null);
   const ttsRef = useRef<KokoroSpeechProvider | null>(null);
   const playbackRef = useRef<AudioPlaybackController | null>(null);
   const voicePromptRef = useRef<(text: string) => void>(() => undefined);
-  const activeSession = sessions.find((session) => session.id === activeId) || sessions[0];
-  const setActiveId = useCallback((id: string) => setWorkspace((previous) => ({ ...previous, activeNodeId: id })), []);
-  const updateSession = useCallback((id: string, updater: (session: any) => any) => {
+  const currentDrawingId = workspace.activeDrawingId;
+  const updateCurrent = useCallback((updater: (current: WorkspaceData) => WorkspaceData) => {
     setWorkspace((previous) => {
-      const current = previous.nodes.find((node) => node.id === id);
-      if (!current) return previous;
-      const updated = updater({ ...current, ...previous.board });
-      return { ...previous, nodes: previous.nodes.map((node) => node.id === id ? {
-        ...node, title: typeof updated.title === "string" ? updated.title : node.title,
-        updatedAt: Number(updated.updatedAt) || Date.now(),
-        messages: Array.isArray(updated.messages) ? updated.messages : node.messages,
-        history: Array.isArray(updated.history) ? updated.history : node.history
-      } : node) };
+      const next = updater(previous);
+      if (!next.activeDrawingId) return next;
+      const updatedAt = Date.now();
+      const saved: DrawingDocument = { id: next.activeDrawingId, title: next.title, createdAt: next.createdAt,
+        updatedAt, board: next.board, messages: next.messages, history: next.history };
+      return { ...next, updatedAt,
+        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId ? saved : drawing) };
     });
   }, []);
 
@@ -506,10 +500,6 @@ function App() {
       text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
     }))
   }), [workspace.title, workspace.board.elements, workspace.messages]);  useEffect(() => {
-    if (sessions.length && (!activeId || !sessions.some((session) => session.id === activeId))) setActiveId(sessions[0].id);
-  }, [activeId, sessions, setActiveId]);
-
-  useEffect(() => {
     try {
       localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
     } catch {
@@ -518,13 +508,12 @@ function App() {
   }, [workspace]);
 
   useEffect(() => {
-    if (!activeSession) return;
     try {
       localStorage.setItem(MODEL_KEY, selectedModel);
     } catch {
       // Preferences are optional when storage is disabled.
     }
-  }, [selectedModel, activeSession]);
+  }, [selectedModel]);
 
   useEffect(() => {
     try {
@@ -594,13 +583,11 @@ function App() {
       const target = event.target as Node;
       if (!workspaceMenuRef.current?.contains(target)) setWorkspaceMenuOpen(false);
       if (!profileMenuRef.current?.contains(target)) setProfileOpen(false);
-      if (!nodeCreateRef.current?.contains(target)) setNodeCreateOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setWorkspaceMenuOpen(false);
         setProfileOpen(false);
-        setNodeCreateOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -640,9 +627,7 @@ function App() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [workspace.messages, panel]);  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [activeSession?.messages, panel]);
+  }, [workspace.messages, panel]);
 
   // Keep Sir Vibe in the corner unless the user chooses to move him.
   useEffect(() => {
@@ -678,7 +663,7 @@ function App() {
 
   const onCanvasReady = useCallback((api: CanvasApi | null) => {
     apiRef.current = api;
-    if (api && activeSession) {
+    if (api) {
       api.updateScene({ elements: workspace.board.elements || [],
         appState: { ...(workspace.board.appState || {}), viewBackgroundColor: backgroundMode === "blank" ? "#ffffff" : "transparent" },
         files: workspace.board.files || {} });
@@ -688,11 +673,9 @@ function App() {
         pendingToolRef.current = null;
       }
     }
-  }, [activeId, backgroundMode]);
+  }, [workspace.activeDrawingId, backgroundMode]);
 
   const onCanvasChange = useCallback((elements: any[], appState: any, files: Record<string, any>) => {
-    if (!activeSession) return;
-
     const nextTool = String(appState.activeTool?.type || "selection");
     setActiveTool((current) => current === nextTool ? current : nextTool);
 
@@ -738,19 +721,13 @@ function App() {
       return {
         ...previous,
         board: nextBoard,
-        nodes: previous.nodes.map((node) => node.id === activeSession.id
-          ? { ...node, updatedAt: Date.now() }
-          : node)
+        updatedAt: Date.now()
       };
     }), 450);
-  }, [activeSession?.id, backgroundMode]);
+  }, [currentDrawingId, backgroundMode]);
 
   const addActivityMessage = (text: string) => {
-    if (!activeSession) return;
-    updateSession(activeSession.id, (session) => ({
-      ...session,
-      messages: [...session.messages, { role: "assistant", content: text }]
-    }));
+    updateCurrent((current) => ({ ...current, messages: [...current.messages, { role: "assistant", content: text }], updatedAt: Date.now() }));
   };
 
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
