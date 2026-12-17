@@ -8,7 +8,7 @@ const port = Number(process.env.PORT || 8787);
 const distDirectory = resolve(process.cwd(), "dist");
 const maxJsonBytes = 1024 * 1024;
 const maxAudioBytes = 22 * 1024 * 1024;
-const defaultModel = process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
+const defaultModel = process.env.Primary_Decision_Model || process.env.LLM_Model || process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
 
 type Message = {
   role: "user" | "assistant" | "tool";
