@@ -180,23 +180,38 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
 
     let transcriber: MediaPipeAudioTranscriber;
     if ("gpu" in navigator) {
+      let gpuTranscriber: MediaPipeAudioTranscriber | null = null;
       try {
-        transcriber = await AudioTranscriber.createFromOptions(fileset, options);
-        await transcriber.prewarm();
+        gpuTranscriber = await AudioTranscriber.createFromOptions(fileset, options);
+        await gpuTranscriber.prewarm();
+        transcriber = gpuTranscriber;
       } catch {
+        gpuTranscriber?.close();
         this.options.onStatus("GPU ASR unavailable · preparing CPU transcription");
-        transcriber = await AudioTranscriber.createFromOptions(fileset, {
+        const cpuTranscriber = await AudioTranscriber.createFromOptions(fileset, {
           ...options,
           baseOptions: { ...options.baseOptions, delegate: "CPU" }
         });
-        await transcriber.prewarm();
+        try {
+          await cpuTranscriber.prewarm();
+        } catch (error) {
+          cpuTranscriber.close();
+          throw error;
+        }
+        transcriber = cpuTranscriber;
       }
     } else {
-      transcriber = await AudioTranscriber.createFromOptions(fileset, {
+      const cpuTranscriber = await AudioTranscriber.createFromOptions(fileset, {
         ...options,
         baseOptions: { ...options.baseOptions, delegate: "CPU" }
       });
-      await transcriber.prewarm();
+      try {
+        await cpuTranscriber.prewarm();
+      } catch (error) {
+        cpuTranscriber.close();
+        throw error;
+      }
+      transcriber = cpuTranscriber;
     }
 
     if (!this.active) {
@@ -205,7 +220,13 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     }
 
     this.transcriber = transcriber;
-    await this.connectMediaPipeCapture();
+    try {
+      await this.connectMediaPipeCapture();
+    } catch (error) {
+      this.transcriber.close();
+      this.transcriber = null;
+      throw error;
+    }
     this.mode = "mediapipe";
     this.options.onStatus("Listening · MediaPipe on-device speech recognition");
   }
@@ -299,6 +320,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   }
 
   private consumeMediaPipeResult(result: MediaPipeResult): void {
+    if (!this.active || this.muted) return;
     const segments = Array.isArray(result.segments) ? result.segments : [];
     let interim = "";
 
@@ -315,10 +337,6 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
         if (!this.seenFinalSegments.has(key)) {
           this.seenFinalSegments.add(key);
           this.pendingTranscript += (this.pendingTranscript ? " " : "") + transcript;
-          if (this.seenFinalSegments.size > 256) {
-            const oldest = this.seenFinalSegments.values().next().value;
-            if (oldest) this.seenFinalSegments.delete(oldest);
-          }
         }
       } else {
         interim = transcript;
