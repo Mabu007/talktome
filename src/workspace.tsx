@@ -1239,6 +1239,7 @@ function App() {
         if (audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
       } catch { /* Browser speech synthesis remains available as a fallback. */ }
       await voice.start("mediapipe", sttConfigured);
+      if (!voiceActiveRef.current) return;
       void ensurePhonon().catch(() => {
         if (voiceActiveRef.current) setVoiceStatus("MediaPipe listening · browser voice fallback ready");
       });
