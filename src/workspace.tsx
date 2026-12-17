@@ -298,14 +298,15 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
 
 function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
   const query = prompt.toLowerCase();
-  const wantsVisual = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain)\b/.test(query);
+  const wantsVisual = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain|solve|maths|mathematics|algebra|quadratic|calculus|geometry|differentiate|integrate|plot)\b/.test(query) || /[-+]?\d*\.?\d*x\s*[+-]?\s*\d+\s*=/.test(query);
 
   if (!wantsVisual) {
     return "I'm here. The whiteboard and Sir Vibe are running in local demo mode, so you can explore the workspace without connecting an AI provider. Try asking me to draw a flowchart, explain a concept visually, or map out an idea. Your board and conversations save in this browser.";
   }
 
-  let title = "A simple learning map";
-  let labels = ["Your question", "The key idea", "A worked example", "Try it yourself", "Check what you understand"];
+  const requestedTopic = prompt.replace(/^(please\s+)?(draw|explain|teach me|show me|visualise|visualize|map)\s+(a|an|the)?\s*/i, "").trim();
+  let title = requestedTopic ? "A visual guide to " + requestedTopic.slice(0, 48) : "A simple learning map";
+  let labels = ["Start with the question", "Identify the key idea", "Break it into parts", "Work through an example", "Check what you understand"];
 
   if (/\b(machine learning|artificial intelligence|\bai\b|model training)\b/.test(query)) {
     title = "How machine learning works";
@@ -313,15 +314,45 @@ function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
   } else if (/\b(voice assistant|voice agent|speech|talking assistant|sir vibe)\b/.test(query)) {
     title = "How a voice assistant works";
     labels = ["You speak", "Speech recognition", "Language model", "Text-to-speech", "You hear the reply"];
-  } else if (/\b(quadratic|algebra|equation|maths|mathematics)\b/.test(query)) {
-    title = "A simple way to solve an equation";
-    labels = ["Identify the equation", "Choose a method", "Work through each step", "Check the answer", "Practise a similar problem"];
+  } else if (/\b(quadratic)\b/.test(query)) {
+    title = "The quadratic formula";
+    labels = ["Write ax² + bx + c = 0", "Calculate b² − 4ac", "Substitute into the formula", "Evaluate both roots", "Check each solution"];
+  } else if (/\b(algebra|equation|maths|mathematics)\b/.test(query)) {
+    title = "A visual guide to algebra";
+    labels = ["Understand the unknown", "Keep both sides balanced", "Use inverse operations", "Work through an example", "Check by substitution"];
   } else if (/\b(photosynthesis|plant|biology|life science)\b/.test(query)) {
     title = "How photosynthesis works";
     labels = ["Sunlight reaches the leaf", "Roots absorb water", "Leaves take in carbon dioxide", "Glucose is produced", "Oxygen is released"];
   } else if (/\b(project|plan|business|startup|roadmap)\b/.test(query)) {
     title = "A practical project roadmap";
     labels = ["Define the outcome", "Understand the people", "Plan the smallest version", "Build and test", "Learn and improve"];
+  }
+
+  const linearEquation = prompt.match(/(-?\d*\.?\d*)\s*x\s*([+-]\s*\d+(?:\.\d+)?)?\s*=\s*(-?\d+(?:\.\d+)?)/i);
+  if (linearEquation && /\b(solve|equation|maths|mathematics|algebra)\b|=/.test(query)) {
+    const rawA = linearEquation[1];
+    const coefficient = !rawA || rawA === "+" ? 1 : rawA === "-" ? -1 : Number(rawA);
+    const rawB = linearEquation[2] || "0";
+    const constant = Number(rawB.replace(/\s/g, ""));
+    const rightSide = Number(linearEquation[3]);
+    if (Number.isFinite(coefficient) && coefficient !== 0 && Number.isFinite(constant) && Number.isFinite(rightSide)) {
+      const afterInverse = rightSide - constant;
+      const answer = afterInverse / coefficient;
+      const fmt = (value: number) => Number(value.toFixed(4)).toString();
+      const worked = [
+        "Solve: " + linearEquation[0],
+        (constant === 0 ? "Keep the x term on the left." : "1. Subtract " + fmt(constant) + " from both sides.") + "   " + fmt(coefficient) + "x = " + fmt(afterInverse),
+        "2. Divide both sides by " + fmt(coefficient) + ".",
+        "x = " + fmt(answer),
+        "Check: " + fmt(coefficient) + " × " + fmt(answer) + (constant < 0 ? " − " + fmt(Math.abs(constant)) : " + " + fmt(constant)) + " = " + fmt(rightSide),
+        "Final answer: x = " + fmt(answer)
+      ];
+      worked.forEach((line, index) => executeCanvasTool(api, {
+        id: "local-maths-" + index, name: "board_create_text",
+        arguments: JSON.stringify({ text: line, x: 110, y: 130 + index * 62, fontSize: index === worked.length - 1 ? 26 : 20, color: index === worked.length - 1 ? "#24744f" : "#343348" })
+      }));
+      return "I solved the linear equation and wrote the inverse-operation steps and a substitution check on the canvas. This local solver covers simple one-variable linear equations; for more advanced algebra, proofs, graphs, calculus and other subjects, connect a reasoning model when ready.";
+    }
   }
 
   const nodes = labels.map((label, index) => ({
@@ -1335,7 +1366,6 @@ function App() {
           </div>
 
           <video
-            ref={cameraVideoRef}          <video
             ref={cameraVideoRef}
             className={cameraActive ? "presence-camera-preview visible" : "presence-camera-preview"}
             autoPlay
