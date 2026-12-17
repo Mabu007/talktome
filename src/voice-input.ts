@@ -1,3 +1,4 @@
+import type { AudioTranscriber as MediaPipeAudioTranscriber } from "@mediapipe/tasks-audio";
 import type { SpeechToTextProvider, VoiceActivityDetector } from "./providers";
 
 type SpeechResultEvent = {
@@ -23,7 +24,19 @@ type SpeechRecognitionWindow = Window & {
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 };
 
-type InputMode = "browser" | "hosted";
+type InputMode = "mediapipe" | "browser" | "hosted";
+
+type MediaPipeSegment = {
+  transcript?: string;
+  isFinal?: boolean;
+  fromTimestampMs?: number;
+  toTimestampMs?: number;
+};
+
+type MediaPipeResult = {
+  segments?: MediaPipeSegment[];
+  text?: string;
+};
 
 interface VoiceInputOptions {
   onTranscript: (text: string) => void;
@@ -33,12 +46,24 @@ interface VoiceInputOptions {
   onError: (message: string) => void;
 }
 
+const MEDIAPIPE_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@1.4.0/wasm";
+const PARAKEET_MODEL_URL =
+  "https://huggingface.co/litert-community/parakeet-tdt-0.6b-v3/resolve/main/parakeet_tdt_0.6b_v3_5s_i8_stateful.litertlm";
+const TRANSCRIPTION_CHUNK_MS = 200;
+const SILENCE_FLUSH_MS = 320;
+
 export class VoiceInputController implements SpeechToTextProvider, VoiceActivityDetector {
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private timeData: Float32Array<ArrayBuffer> | null = null;
+  private microphoneSource: MediaStreamAudioSourceNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private silentOutput: GainNode | null = null;
   private speechRecognition: SpeechRecognitionLike | null = null;
+  private transcriber: MediaPipeAudioTranscriber | null = null;
+  private transcriberQueue: Promise<void> = Promise.resolve();
+  private seenFinalSegments = new Set<string>();
   private active = false;
   private muted = false;
   private speechActive = false;
@@ -57,6 +82,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   private recordedChunks: Blob[] = [];
   private hostedEnabled = false;
   private mode: InputMode = "browser";
+  private transcriptionFailureReported = false;
 
   constructor(private readonly options: VoiceInputOptions) {}
 
@@ -66,9 +92,14 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.hostedEnabled = hostedEnabled;
     this.recognitionBlocked = false;
     this.restartDelay = 300;
+    this.transcriptionFailureReported = false;
+    this.pendingTranscript = "";
+    this.seenFinalSegments.clear();
+
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Microphone access requires HTTPS and a browser that supports getUserMedia.");
     }
+
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -87,10 +118,11 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
         ? "Could not initialise microphone audio: " + error.message
         : "Could not initialise microphone audio.");
     }
-    const source = this.context.createMediaStreamSource(this.stream);
+
+    this.microphoneSource = this.context.createMediaStreamSource(this.stream);
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = 512;
-    source.connect(this.analyser);
+    this.microphoneSource.connect(this.analyser);
     this.timeData = new Float32Array(this.analyser.fftSize);
     this.active = true;
     this.muted = false;
@@ -99,7 +131,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     if (mode === "hosted") {
       if (!hostedEnabled) {
         await this.stop();
-        throw new Error("Hosted speech recognition is not configured. Use Chrome or configure STT_BASE_URL, STT_API_KEY and STT_MODEL.");
+        throw new Error("Hosted speech recognition is not configured.");
       }
       if (typeof MediaRecorder === "undefined") {
         await this.stop();
@@ -109,6 +141,204 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       return;
     }
 
+    if (mode === "mediapipe") {
+      try {
+        await this.startMediaPipe();
+        return;
+      } catch (error) {
+        if (!this.active) throw error;
+        this.options.onStatus("On-device speech unavailable · switching to browser recognition");
+      }
+    }
+
+    this.startBrowserRecognition(hostedEnabled);
+  }
+
+  private async startMediaPipe(): Promise<void> {
+    if (!this.context || !this.microphoneSource) throw new Error("Microphone audio is not ready.");
+    if (!this.context.audioWorklet || typeof AudioWorkletNode === "undefined") {
+      throw new Error("This browser does not support AudioWorklet.");
+    }
+
+    this.options.onStatus("Loading MediaPipe speech runtime…");
+    const { AudioTranscriber, FilesetResolver } = await import("@mediapipe/tasks-audio");
+    if (!this.active) return;
+
+    const fileset = await FilesetResolver.forAudioTasks(MEDIAPIPE_WASM_URL);
+    if (!this.active) return;
+
+    this.options.onStatus("Preparing Parakeet speech model · 615 MB first download");
+    const options = {
+      baseOptions: {
+        modelAssetPath: PARAKEET_MODEL_URL,
+        delegate: "GPU" as const
+      },
+      sampleRateHz: this.context.sampleRate,
+      enableInterimResults: true,
+      modelArchitecture: "OMNI" as const
+    };
+
+    let transcriber: MediaPipeAudioTranscriber;
+    if ("gpu" in navigator) {
+      try {
+        transcriber = await AudioTranscriber.createFromOptions(fileset, options);
+        await transcriber.prewarm();
+      } catch {
+        this.options.onStatus("GPU ASR unavailable · preparing CPU transcription");
+        transcriber = await AudioTranscriber.createFromOptions(fileset, {
+          ...options,
+          baseOptions: { ...options.baseOptions, delegate: "CPU" }
+        });
+        await transcriber.prewarm();
+      }
+    } else {
+      transcriber = await AudioTranscriber.createFromOptions(fileset, {
+        ...options,
+        baseOptions: { ...options.baseOptions, delegate: "CPU" }
+      });
+      await transcriber.prewarm();
+    }
+
+    if (!this.active) {
+      transcriber.close();
+      return;
+    }
+
+    this.transcriber = transcriber;
+    await this.connectMediaPipeCapture();
+    this.mode = "mediapipe";
+    this.options.onStatus("Listening · MediaPipe on-device speech recognition");
+  }
+
+  private async connectMediaPipeCapture(): Promise<void> {
+    const context = this.context;
+    const source = this.microphoneSource;
+    if (!context || !source) throw new Error("Microphone audio is not ready.");
+
+    const chunkSize = Math.max(3200, Math.round(context.sampleRate * TRANSCRIPTION_CHUNK_MS / 1000));
+    const processorCode = [
+      "class ESirVibePcmChunker extends AudioWorkletProcessor {",
+      "  constructor(options) {",
+      "    super();",
+      "    this.chunkSize = options.processorOptions.chunkSize;",
+      "    this.buffer = new Float32Array(this.chunkSize);",
+      "    this.offset = 0;",
+      "  }",
+      "  process(inputs, outputs) {",
+      "    const output = outputs[0];",
+      "    if (output) for (const channel of output) channel.fill(0);",
+      "    const input = inputs[0] && inputs[0][0];",
+      "    if (!input) return true;",
+      "    let inputOffset = 0;",
+      "    while (inputOffset < input.length) {",
+      "      const amount = Math.min(this.chunkSize - this.offset, input.length - inputOffset);",
+      "      this.buffer.set(input.subarray(inputOffset, inputOffset + amount), this.offset);",
+      "      this.offset += amount;",
+      "      inputOffset += amount;",
+      "      if (this.offset === this.chunkSize) {",
+      "        const chunk = this.buffer;",
+      "        this.port.postMessage(chunk, [chunk.buffer]);",
+      "        this.buffer = new Float32Array(this.chunkSize);",
+      "        this.offset = 0;",
+      "      }",
+      "    }",
+      "    return true;",
+      "  }",
+      "}",
+      "registerProcessor('esirvibe-pcm-chunker', ESirVibePcmChunker);"
+    ].join("\n");
+
+    const moduleUrl = URL.createObjectURL(new Blob([processorCode], { type: "text/javascript" }));
+    try {
+      await context.audioWorklet.addModule(moduleUrl);
+    } finally {
+      URL.revokeObjectURL(moduleUrl);
+    }
+
+    if (!this.active || !this.transcriber) return;
+
+    const node = new AudioWorkletNode(context, "esirvibe-pcm-chunker", {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: { chunkSize }
+    });
+    const silentOutput = context.createGain();
+    silentOutput.gain.value = 0;
+    node.port.onmessage = (event: MessageEvent<Float32Array>) => {
+      if (!this.active || this.muted || !this.transcriber) return;
+      if (!(event.data instanceof Float32Array) || event.data.length === 0) return;
+      this.enqueueMediaPipeChunk(event.data);
+    };
+
+    source.connect(node);
+    node.connect(silentOutput);
+    silentOutput.connect(context.destination);
+    this.workletNode = node;
+    this.silentOutput = silentOutput;
+  }
+
+  private enqueueMediaPipeChunk(chunk: Float32Array): void {
+    const transcriber = this.transcriber;
+    if (!transcriber || !this.active || this.muted) return;
+
+    this.transcriberQueue = this.transcriberQueue
+      .then(async () => {
+        if (!this.active || this.muted || this.transcriber !== transcriber) return;
+        const result = await transcriber.transcribeStream(chunk);
+        this.consumeMediaPipeResult(result as MediaPipeResult);
+      })
+      .catch((error: unknown) => {
+        if (this.active && !this.transcriptionFailureReported) {
+          this.transcriptionFailureReported = true;
+          this.options.onError(error instanceof Error
+            ? "MediaPipe transcription failed: " + error.message
+            : "MediaPipe transcription failed.");
+        }
+      });
+  }
+
+  private consumeMediaPipeResult(result: MediaPipeResult): void {
+    const segments = Array.isArray(result.segments) ? result.segments : [];
+    let interim = "";
+
+    for (const segment of segments) {
+      const transcript = typeof segment.transcript === "string" ? segment.transcript.trim() : "";
+      if (!transcript) continue;
+
+      if (segment.isFinal) {
+        const key = [
+          Number(segment.fromTimestampMs) || 0,
+          Number(segment.toTimestampMs) || 0,
+          transcript
+        ].join(":");
+        if (!this.seenFinalSegments.has(key)) {
+          this.seenFinalSegments.add(key);
+          this.pendingTranscript += (this.pendingTranscript ? " " : "") + transcript;
+          if (this.seenFinalSegments.size > 256) {
+            const oldest = this.seenFinalSegments.values().next().value;
+            if (oldest) this.seenFinalSegments.delete(oldest);
+          }
+        }
+      } else {
+        interim = transcript;
+      }
+    }
+
+    this.options.onInterim([this.pendingTranscript, interim].filter(Boolean).join(" "));
+    if (this.pendingTranscript && !this.speechActive && this.active && !this.muted) {
+      this.scheduleMediaPipeFlush();
+    }
+  }
+
+  private scheduleMediaPipeFlush(): void {
+    window.clearTimeout(this.finalTimer);
+    this.finalTimer = window.setTimeout(() => {
+      void this.transcriberQueue.then(() => this.flushTranscript());
+    }, SILENCE_FLUSH_MS);
+  }
+
+  private startBrowserRecognition(hostedEnabled: boolean): void {
     const speechWindow = window as SpeechRecognitionWindow;
     const SpeechConstructor = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
     if (!SpeechConstructor) {
@@ -117,8 +347,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
         this.options.onStatus("Browser speech unavailable · using hosted speech recognition");
         return;
       }
-      await this.stop();
-      throw new Error("This browser does not support speech recognition. Use Chrome or configure hosted STT.");
+      throw new Error("MediaPipe speech recognition could not start and this browser does not provide speech recognition. Check the microphone or try a supported Chromium browser.");
     }
 
     const recognition = new SpeechConstructor();
@@ -139,7 +368,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
           this.options.onStatus("Browser speech unavailable · switching to hosted speech recognition");
           return;
         }
-        this.options.onError("Speech recognition unavailable (" + code + "). Check microphone permission or use a supported browser.");
+        this.options.onError("Speech recognition unavailable (" + code + "). Check microphone permission.");
         return;
       }
       if (code !== "no-speech" && code !== "aborted") {
@@ -151,9 +380,9 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
 
     try {
       recognition.start();
-      this.options.onStatus("Listening · browser speech recognition");
+      this.mode = "browser";
+      this.options.onStatus("Listening · browser speech fallback");
     } catch (error) {
-      await this.stop();
       throw new Error(error instanceof Error ? error.message : "Could not start speech recognition.");
     }
   }
@@ -191,7 +420,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.options.onInterim(interim);
     if (this.pendingTranscript) {
       window.clearTimeout(this.finalTimer);
-      this.finalTimer = window.setTimeout(() => this.flushTranscript(), 720);
+      this.finalTimer = window.setTimeout(() => this.flushTranscript(), 520);
     }
   }
 
@@ -219,13 +448,14 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     if (rms > threshold) {
       this.aboveThresholdAt = this.aboveThresholdAt || now;
       this.belowThresholdAt = 0;
+      window.clearTimeout(this.finalTimer);
       if (!this.speechActive && now - this.aboveThresholdAt > 180) this.beginSpeech();
     } else {
       this.aboveThresholdAt = 0;
       if (!this.speechActive) this.noiseFloor = this.noiseFloor * 0.97 + rms * 0.03;
       if (this.speechActive) {
         this.belowThresholdAt = this.belowThresholdAt || now;
-        if (now - this.belowThresholdAt > 760) this.endSpeech();
+        if (now - this.belowThresholdAt > 620) this.endSpeech();
       }
     }
   }
@@ -241,6 +471,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.belowThresholdAt = 0;
     this.options.onActivity(false);
     if (this.mode === "hosted" && this.hostedEnabled) this.endRecording();
+    else if (this.mode === "mediapipe" && this.pendingTranscript) this.scheduleMediaPipeFlush();
   }
 
   private beginRecording(): void {
@@ -255,7 +486,6 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.recorder.onstop = () => {
       const blob = new Blob(this.recordedChunks, { type: this.recorder?.mimeType || "audio/webm" });
       this.recordedChunks = [];
-      // Do not upload a final partial recording after the user mutes or stops.
       if (blob.size > 1200 && this.active && !this.muted) void this.sendHostedAudio(blob);
     };
     this.recorder.start();
@@ -296,9 +526,11 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     }
     if (muted) {
       window.clearTimeout(this.restartTimer);
+      window.clearTimeout(this.finalTimer);
       this.speechActive = false;
       this.aboveThresholdAt = 0;
       this.belowThresholdAt = 0;
+      this.pendingTranscript = "";
       this.speechRecognition?.stop();
       this.endRecording();
       this.transcriptionController?.abort();
@@ -324,7 +556,26 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.speechRecognition = null;
     this.endRecording();
     this.recorder = null;
+
+    if (this.workletNode) this.workletNode.port.onmessage = null;
+    this.workletNode?.disconnect();
+    this.silentOutput?.disconnect();
+    this.microphoneSource?.disconnect();
+    this.workletNode = null;
+    this.silentOutput = null;
+    this.microphoneSource = null;
+
+    await this.transcriberQueue.catch(() => undefined);
+    if (this.transcriber) {
+      try {
+        await this.transcriber.finishStream();
+      } catch { /* The stream may have ended before any audio was submitted. */ }
+      this.transcriber.close();
+      this.transcriber = null;
+    }
+
     this.pendingTranscript = "";
+    this.seenFinalSegments.clear();
     this.options.onInterim("");
     this.options.onActivity(false);
     this.aboveThresholdAt = 0;
@@ -337,5 +588,6 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.timeData = null;
     this.speechActive = false;
     this.playbackActive = false;
+    this.transcriberQueue = Promise.resolve();
   }
 }
