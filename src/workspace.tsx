@@ -5,10 +5,10 @@ import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw"
 import "@excalidraw/excalidraw/index.css";
 import "./workspace.css";
 import { AudioPlaybackController } from "./audio-playback";
-import { KokoroSpeechProvider } from "./tts/kokoro";
+import type { KokoroSpeechProvider } from "./tts/kokoro";
 import { VoiceInputController } from "./voice-input";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
-import { CameraPresenceProvider } from "./camera";
+import type { CameraPresenceProvider } from "./camera";
 
 type CanvasApi = {
   getSceneElements: () => any[];
@@ -496,6 +496,21 @@ function App() {
       } : node) };
     });
   }, []);
+
+  async function ensureTtsProvider(): Promise<KokoroSpeechProvider | null> {
+    if (ttsRef.current) return ttsRef.current;
+    const playback = playbackRef.current;
+    if (!playback) return null;
+    try {
+      const { KokoroSpeechProvider: Provider } = await import("./tts/kokoro");
+      const provider = new Provider(playback);
+      ttsRef.current = provider;
+      return provider;
+    } catch {
+      setVoiceStatus("Browser voice fallback available");
+      return null;
+    }
+  }
   const workspaceContext = useMemo(() => {
     const nodes = [...workspace.nodes]
       .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -573,7 +588,6 @@ function App() {
         voiceControllerRef.current?.setPlaybackActive(false);
       }
     );
-    const tts = new KokoroSpeechProvider(playback);
     const voice = new VoiceInputController({
       onTranscript: (text) => voicePromptRef.current(text),
       onInterim: setVoiceInterim,
@@ -589,12 +603,11 @@ function App() {
       }
     });
     playbackRef.current = playback;
-    ttsRef.current = tts;
     voiceControllerRef.current = voice;
     return () => {
       void voice.stop();
-      tts.cancel();
-      void tts.unload();
+      ttsRef.current?.cancel();
+      void ttsRef.current?.unload();
       void playback.close();
       playbackRef.current = null;
       ttsRef.current = null;
@@ -602,19 +615,9 @@ function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const video = cameraVideoRef.current;
-    if (!video) return;
-    const camera = new CameraPresenceProvider(
-      video,
-      setFaceCount,
-      setCameraStatus
-    );
-    cameraProviderRef.current = camera;
-    return () => {
-      void camera.stop();
-      cameraProviderRef.current = null;
-    };
+  useEffect(() => () => {
+    void cameraProviderRef.current?.stop();
+    cameraProviderRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -874,7 +877,7 @@ function App() {
 
         if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
           try {
-            const tts = ttsRef.current;
+            const tts = await ensureTtsProvider();
             const playback = playbackRef.current;
             if (tts && playback) {
               setSirMood("speaking");
@@ -983,7 +986,7 @@ function App() {
 
       if (fromVoice && voiceActiveRef.current && spokenReply.trim()) {
         try {
-          const tts = ttsRef.current;
+          const tts = await ensureTtsProvider();
           const playback = playbackRef.current;
           if (tts && playback) {
             setSirMood("speaking");
@@ -1276,10 +1279,21 @@ function App() {
             className={cameraActive ? "camera-presence-button active" : "camera-presence-button"}
             type="button"
             onClick={() => void (async () => {
-              const camera = cameraProviderRef.current;
+              let camera = cameraProviderRef.current;
               if (!camera) {
-                setNotice("MediaPipe camera service is not ready yet.");
-                return;
+                const video = cameraVideoRef.current;
+                if (!video) {
+                  setNotice("The camera preview is not ready yet.");
+                  return;
+                }
+                try {
+                  const { CameraPresenceProvider: Provider } = await import("./camera");
+                  camera = new Provider(video, setFaceCount, setCameraStatus);
+                  cameraProviderRef.current = camera;
+                } catch (error) {
+                  setNotice(error instanceof Error ? error.message : "MediaPipe could not be loaded.");
+                  return;
+                }
               }
               if (cameraActive) {
                 await camera.stop();
