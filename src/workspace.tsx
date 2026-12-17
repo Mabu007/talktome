@@ -462,6 +462,8 @@ function App() {
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [drawingsOpen, setDrawingsOpen] = useState(false);
+  const [renamingDrawingId, setRenamingDrawingId] = useState<string | null>(null);
+  const [renameDrawingTitle, setRenameDrawingTitle] = useState("");
   const [chatPosition, setChatPosition] = useState({ x: 24, y: 20 });
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraProviderRef = useRef<CameraPresenceProvider | null>(null);
@@ -1082,6 +1084,35 @@ function App() {
     lastCanvasChangeRef.current = "";
   }
 
+  function beginRenameDrawing(drawing: DrawingDocument) {
+    setRenamingDrawingId(drawing.id);
+    setRenameDrawingTitle(drawing.title);
+  }
+
+  function cancelRenameDrawing() {
+    setRenamingDrawingId(null);
+    setRenameDrawingTitle("");
+  }
+
+  function commitRenameDrawing(id: string) {
+    const title = renameDrawingTitle.trim();
+    if (!title) {
+      setNotice("A drawing name cannot be empty.");
+      return;
+    }
+    const now = Date.now();
+    setWorkspace((previous) => ({
+      ...previous,
+      title: previous.activeDrawingId === id ? title : previous.title,
+      updatedAt: previous.activeDrawingId === id ? now : previous.updatedAt,
+      drawings: previous.drawings.map((drawing) => drawing.id === id
+        ? { ...drawing, title, updatedAt: now }
+        : drawing)
+    }));
+    cancelRenameDrawing();
+    setNotice("Drawing renamed.");
+  }
+
   function deleteDrawing(id: string) {
     if (!window.confirm("Delete this saved drawing? This cannot be undone.")) return;
     if (id === workspace.activeDrawingId) flushCurrentDrawing();
@@ -1522,20 +1553,52 @@ function App() {
                   <strong>No saved drawings yet</strong>
                   <p>Create something on the canvas, then press Save to keep it here.</p>
                 </div>
-              ) : workspace.drawings.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((drawing) => (
-                <article className={"drawing-card" + (drawing.id === workspace.activeDrawingId ? " active" : "")} key={drawing.id}>
-                  <button className="drawing-card-open" onClick={() => openDrawing(drawing.id)}>
-                    <span className="drawing-card-icon"><Icon name="board"/></span>
-                    <span className="drawing-card-copy">
-                      <strong>{drawing.title || "Untitled drawing"}</strong>
-                      <small>{drawing.board?.elements?.length || 0} objects · Edited {new Date(drawing.updatedAt).toLocaleString()}</small>
-                    </span>
-                    <span className="drawing-open-label">{drawing.id === workspace.activeDrawingId ? "OPEN" : "OPEN DRAWING"}</span>
-                  </button>
-                  <button className="drawing-delete" onClick={() => deleteDrawing(drawing.id)}
-                    aria-label={"Delete " + drawing.title} title="Delete drawing"><Icon name="trash"/></button>
-                </article>
-              ))}
+              ) : workspace.drawings.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((drawing) => {
+                const isRenaming = renamingDrawingId === drawing.id;
+                return (
+                  <article className={"drawing-card" + (drawing.id === workspace.activeDrawingId ? " active" : "")} key={drawing.id}>
+                    <div className="drawing-card-open">
+                      <span className="drawing-card-icon"><Icon name="board"/></span>
+                      <span className="drawing-card-copy">
+                        {isRenaming ? (
+                          <input className="drawing-rename-input" value={renameDrawingTitle}
+                            onChange={(event) => setRenameDrawingTitle(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") { event.preventDefault(); commitRenameDrawing(drawing.id); }
+                              if (event.key === "Escape") cancelRenameDrawing();
+                            }}
+                            aria-label="New drawing name" autoFocus/>
+                        ) : (
+                          <button className="drawing-title-open" onClick={() => openDrawing(drawing.id)}>
+                            {drawing.title || "Untitled drawing"}
+                          </button>
+                        )}
+                        <small>{drawing.board?.elements?.length || 0} objects · Edited {new Date(drawing.updatedAt).toLocaleString()}</small>
+                      </span>
+                      {!isRenaming && (
+                        <button className="drawing-open-label" onClick={() => openDrawing(drawing.id)}>
+                          {drawing.id === workspace.activeDrawingId ? "OPEN" : "OPEN DRAWING"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="drawing-card-actions">
+                      {isRenaming ? (
+                        <>
+                          <button className="drawing-rename-save" onClick={() => commitRenameDrawing(drawing.id)}
+                            aria-label="Save drawing name" title="Save name"><Icon name="check"/></button>
+                          <button className="drawing-rename-cancel" onClick={cancelRenameDrawing}
+                            aria-label="Cancel rename" title="Cancel"><Icon name="close"/></button>
+                        </>
+                      ) : (
+                        <button className="drawing-rename" onClick={() => beginRenameDrawing(drawing)}
+                          aria-label={"Rename " + drawing.title} title="Rename drawing"><Icon name="pen"/></button>
+                      )}
+                      <button className="drawing-delete" onClick={() => deleteDrawing(drawing.id)}
+                        aria-label={"Delete " + drawing.title} title="Delete drawing"><Icon name="trash"/></button>
+                    </div>
+                  </article>
+                );
+              })
             </div>
           </section>
         </div>
