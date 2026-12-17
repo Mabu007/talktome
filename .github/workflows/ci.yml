@@ -1,8 +1,8 @@
-name: Workspace CI
+name: Learning Companion CI
 
 on:
   push:
-    branches: [main, workspace-revamp]
+    branches: [main, feat/learning-companion-firebase]
   pull_request:
     branches: [main]
 

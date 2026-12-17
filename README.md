@@ -1,60 +1,90 @@
-# eSirVibe Workspace
+# eSirVibe Learning Companion
 
-eSirVibe is an AI-native infinite workspace built around one shared Excalidraw board and a semantic graph of conversations, projects and learning threads.
+eSirVibe is an educational learning companion. Learners choose a subject and topic, ask questions in natural language, work through explanations and examples, practise one question at a time, and return to saved study sessions.
 
-## Current workspace
+## What the app does
 
-- One continuous infinite canvas shared by every node.
-- Execution nodes: Terminal (E2B isolated Linux), Browser (Browserbase remote Chromium) and App (an explicit integration registry).
-- Semantic nodes represent chats, projects and learning threads; each keeps its own conversation and model context.
-- Nodes can be hidden, restored, deleted, connected and grouped without creating separate boards or chat sessions.
-- Connected nodes show graph edges on the canvas; selecting a node switches the active assistant context.
-- Each assistant request receives a bounded graph snapshot with node titles, kinds, groups, links and recent excerpts, so the agent can reason across related threads while maintaining the selected node's conversation history.
-- Existing local workspaces are migrated into nodes on the shared board the first time the updated app opens.
-- Drawing tools live in the application header and use Excalidraw's imperative API.
-- Workspace backgrounds: grid, dots or blank white.
-- Chat and Voice interaction modes, with Voice selected by default.
-- Sir Vibes: a flame-head SVG companion with three independently animated fire tongues, blinking expressive eyes, a voice-reactive mouth, pointer gaze, active-node awareness and drag-to-move positioning. The character has no body or limbs.
-- Tap the avatar's Talk control to use the existing microphone, assistant and speech-output pipeline from either Chat or Voice mode.
-- Profile popover contains OpenRouter settings and node management.
-- OpenRouter key remains server-side; the browser stores node and board state locally.
-- Existing TalkToMe browser storage keys are intentionally retained so previously saved workspaces survive the rebrand.
-- React + TypeScript + Vite + Node.
+- Personal tutor: subject-aware explanations, worked examples, practice questions, summaries and guided homework help.
+- Learner accounts: email/password sign-in through Firebase Authentication.
+- Saved learning: study sessions and message history stored in Cloud Firestore under the signed-in learner's UID.
+- Progress view: a factual activity record showing sessions, messages and subjects explored. It does not invent mastery scores or time studied.
+- Voice: browser speech recognition for dictated questions and system speech synthesis for reading tutor answers aloud. Browser voice support and language availability vary.
+- Installable shell: a lightweight PWA shell. The tutor requires an internet connection for OpenRouter and Firebase requests.
+
+The application uses Firebase Authentication and Cloud Firestore for application identity and data. It does not use Supabase. OpenRouter is used only as the server-side language-model provider.
+
+## Stack
+
+- React 18 + TypeScript + Vite
+- Firebase JavaScript SDK (modular API), Authentication and Cloud Firestore
+- Node.js 22 server / Vercel function
+- OpenRouter chat completions (server-side API key)
+- Browser SpeechRecognition and SpeechSynthesis where supported
+
+## Firebase setup
+
+1. Create or select a project in the Firebase Console and register a Web App.
+2. In Authentication -> Sign-in method, enable Email/Password.
+3. Create a Cloud Firestore database.
+4. Copy the web app's API key, Auth domain, Project ID and App ID into the VITE_FIREBASE_* variables below.
+5. Set FIREBASE_PROJECT_ID to the same project ID. The Node server uses it to verify Firebase ID tokens before forwarding tutor requests.
+6. Publish the included Firestore rules:
+
+    firebase deploy --only firestore:rules
+
+The rules restrict every user document and subcollection to the matching authenticated UID. Do not replace them with public read/write rules.
+
+### Environment variables
+
+Copy .env.example to .env and set these values:
+
+| Variable | Purpose |
+| --- | --- |
+| VITE_FIREBASE_API_KEY | Firebase Web App API key |
+| VITE_FIREBASE_AUTH_DOMAIN | Firebase Authentication domain |
+| VITE_FIREBASE_PROJECT_ID | Firebase project ID used by the browser |
+| VITE_FIREBASE_APP_ID | Firebase Web App ID |
+| FIREBASE_PROJECT_ID | Same project ID, used by server-side token verification |
+| OPENROUTER_API_KEY | Secret OpenRouter key; server-side only |
+| OPENROUTER_MODEL | Model identifier, defaults to openai/gpt-4o-mini |
+| APP_URL | Application URL sent as OpenRouter metadata |
+
+Firebase web configuration values are designed to be included in browser apps; protect your data with Authentication and Firestore Security Rules. Never put the OpenRouter key in a VITE_ variable.
+
+For Vercel, configure the four VITE_FIREBASE_* values as build environment variables, and configure FIREBASE_PROJECT_ID and OPENROUTER_API_KEY for the server runtime. The project ID values must match.
 
 ## Run locally
 
-Requirements: Node.js 22.19 or newer.
+Requirements: Node.js 22.x.
 
-```bash
-cp .env.example .env
-# Add OPENROUTER_API_KEY and OPENROUTER_MODEL to .env
-npm install
-npm run dev
-```
+    npm install
+    cp .env.example .env
+    # Fill in Firebase and OpenRouter values in .env
+    npm run dev
 
-Open http://localhost:5173. For production-style local serving, run `npm run build && npm start`.
+Open http://localhost:5173.
 
-## Semantic node model
+Production-style local run:
 
-The board is a single shared scene. Chat, project and learning nodes retain conversation history; Terminal, Browser and App nodes additionally carry execution state, provider/session references, input/output data, permissions, activity logs and error details. Directed workspace edges model dependencies, data flow and references. The graph is saved with the existing local workspace key; remote provider sessions are referenced by ID and may expire independently of local metadata. Hide removes a node card from view; delete removes the node and graph edges while leaving drawn board content intact.
+    npm run build
+    npm start
 
-Future iterations can add typed relationships, nested/group summaries, references between nodes in model context, and agent-authored node creation.
+## Firestore data model
 
-## Agent tools
+Each learner's data lives below their own document:
 
-The server publishes OpenAI-compatible tools to OpenRouter. The browser executes approved canvas operations against the active Excalidraw API. Current tools include text, shape, arrow and flowchart creation; editing/deleting selected elements; clear, zoom-to-fit, board summary and local time.
+    users/{uid}
+      studySessions/{sessionId}
+        messages/{messageId}
 
-## Deployment and voice
+A study session stores its subject, topic, learner level, tutoring mode, message count and latest activity. Messages store their role, text and creation time. The browser accesses Firestore using the signed-in Firebase user; security rules enforce ownership.
 
-Set `OPENROUTER_API_KEY` as a server-side Vercel environment variable. Add authentication, per-user rate limits, quotas and durable storage before opening the service to untrusted users.
+## Tutor request security
 
-Voice mode is selected by default. Sir Vibes is a flame-head SVG character, not a static image: three separate flame tongues flow independently while its eyes blink and look around and its mouth changes with listening, thinking and speaking states. The character has no body or limbs. It follows the active semantic node, looks toward the user's pointer and can be dragged around the canvas. Tap its Talk control to start or stop a voice conversation; the microphone is opt-in. Speech recognition uses browser speech recognition; speech output loads Kokoro on demand with browser speech-synthesis fallback.
+The browser obtains a Firebase ID token from the current user and sends it as a bearer token to POST /api/chat. The Node server verifies the token signature against Google's rotating Firebase signing certificates and checks the issuer, audience, expiry and project ID before calling OpenRouter. The OpenRouter API key is never sent to the browser.
 
+## Build checks
 
-## Execution nodes
-
-The node system has serialisable records, execution state, provider session references and directed graph edges. A provider-neutral runtime client talks to the current Node server; a future Tauri 2 adapter can replace the HTTP transport without changing node records, graph operations or the provider contracts. Tauri itself is intentionally not installed in this web build.
-
-Terminal nodes create real E2B PTYs and support input, resize, output polling, bounded shell commands, pause and close. Browser nodes create observable Browserbase Chromium sessions; users can inspect the hosted live debugger while the agent navigates, clicks, fills, scrolls, inspects and screenshots. App nodes are connector-backed: GitHub currently offers read-only repository, issue and workflow inspection when GITHUB_TOKEN is set. Unsupported app connectors are never reported as connected.
-
-Execution references and the graph are stored in this browser's workspace data. Remote session state belongs to the provider and can expire; after expiry the node must be reconnected or recreated. Vercel Functions do not host long-running terminal or browser processes themselves; provider environments do. The execution access token is a shared deployment gate for this single-user prototype, not multi-tenant authentication.
+    npm run check
+    npm test
+    npm run build

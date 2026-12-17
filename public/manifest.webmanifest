@@ -1,9 +1,9 @@
 {
-  "name": "eSirVibe Vibe Computing Workspace",
+  "name": "eSirVibe Learning Companion",
   "short_name": "eSirVibe",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f7f7f5",
-  "theme_color": "#f7f7f5",
-  "description": "An AI-powered workspace for thinking, building and creating through voice, chat and an infinite canvas."
+  "background_color": "#f7f7fb",
+  "theme_color": "#f7f7fb",
+  "description": "A personal learning companion for explanations, practice and study sessions."
 }
