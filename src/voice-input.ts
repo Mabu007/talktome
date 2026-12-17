@@ -159,7 +159,9 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       try {
         const headers = new Headers();
         headers.set("Content-Type", response.headers.get("content-type") || "application/octet-stream");
-        await cache.put(MOONSHINE_MODEL_URL, new Response(bytes, { headers }));
+        const cacheBuffer = new ArrayBuffer(bytes.byteLength);
+        new Uint8Array(cacheBuffer).set(bytes);
+        await cache.put(MOONSHINE_MODEL_URL, new Response(cacheBuffer, { headers }));
       } catch {
         // Continue with the downloaded bytes even when persistent cache is unavailable.
       }
