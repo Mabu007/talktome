@@ -329,7 +329,7 @@ function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
   }
 
   const linearEquation = prompt.match(/(-?\d*\.?\d*)\s*x\s*([+-]\s*\d+(?:\.\d+)?)?\s*=\s*(-?\d+(?:\.\d+)?)/i);
-  if (linearEquation && !/[xX]\\s*(?:\\^2|²)/.test(prompt) && !/quadratic/.test(query) && /\b(solve|equation|maths|mathematics|algebra)\b|=/.test(query)) {
+  if (linearEquation && !/[xX]\s*(?:\^2|²)/.test(prompt) && !/quadratic/.test(query) && /\b(solve|equation|maths|mathematics|algebra)\b|=/.test(query)) {
     const rawA = linearEquation[1];
     const coefficient = !rawA || rawA === "+" ? 1 : rawA === "-" ? -1 : Number(rawA);
     const rawB = linearEquation[2] || "0";
@@ -762,7 +762,7 @@ function App() {
     ];
     updateCurrent((session) => ({
       ...session,
-      title: session.title === "Untitled drawing" ? prompt.replace(/\\s+/g, " ").slice(0, 42) : session.title,
+      title: session.title === "Untitled drawing" ? prompt.replace(/\s+/g, " ").slice(0, 42) : session.title,
       updatedAt: Date.now(),
       messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
       history
