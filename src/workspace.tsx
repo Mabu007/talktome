@@ -7,6 +7,7 @@ import "./workspace.css";
 import { VoiceInputController } from "./voice-input";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
+import type { PhononTTS as PhononTtsEngine } from "phonon-tts";
 
 type CanvasApi = {
   getSceneElements: () => any[];
@@ -25,20 +26,24 @@ type LlmMessage = {
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 };
 type BoardState = { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
+type ChatDocument = {
+  id: string; title: string; createdAt: number; updatedAt: number;
+  messages: DisplayMessage[]; history: LlmMessage[];
+};
 type DrawingDocument = {
   id: string; title: string; createdAt: number; updatedAt: number;
   board: BoardState; messages: DisplayMessage[]; history: LlmMessage[];
+  chats?: ChatDocument[]; activeChatId?: string | null;
 };
 type WorkspaceData = {
   id: string; title: string; activeDrawingId: string | null; createdAt: number; updatedAt: number;
   drawings: DrawingDocument[]; messages: DisplayMessage[]; history: LlmMessage[]; board: BoardState;
+  chats: ChatDocument[]; activeChatId: string | null;
 };
-type OpenRouterModel = { id: string; name: string; contextLength?: number | null; promptPrice?: string | null; completionPrice?: string | null };
 type ToolCall = { id: string; name: string; arguments: string };
 
 const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
 const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
-const MODEL_KEY = "talktome.workspace.model.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
@@ -51,11 +56,54 @@ function readBackgroundPreference(): BackgroundMode {
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
+function createEmptyChat(title = "New chat"): ChatDocument {
+  const now = Date.now();
+  return { id: crypto.randomUUID(), title, createdAt: now, updatedAt: now, messages: [], history: [] };
+}
+
+function restoreChatSessions(
+  savedChats: unknown,
+  legacyMessages: unknown,
+  legacyHistory: unknown
+): ChatDocument[] {
+  if (Array.isArray(savedChats)) {
+    const restored = savedChats
+      .filter((chat: any) => chat && typeof chat === "object")
+      .map((chat: any) => ({
+        id: typeof chat.id === "string" ? chat.id : crypto.randomUUID(),
+        title: typeof chat.title === "string" && chat.title.trim() ? chat.title : "New chat",
+        createdAt: Number(chat.createdAt) || Date.now(),
+        updatedAt: Number(chat.updatedAt) || Date.now(),
+        messages: Array.isArray(chat.messages)
+          ? chat.messages.filter((message: any) => message && (message.role === "user" || message.role === "assistant") && typeof message.content === "string")
+          : [],
+        history: Array.isArray(chat.history) ? chat.history : []
+      }));
+    if (restored.length) return restored;
+  }
+
+  const messages = Array.isArray(legacyMessages)
+    ? legacyMessages.filter((message: any) => message && (message.role === "user" || message.role === "assistant") && typeof message.content === "string")
+    : [];
+  const history = Array.isArray(legacyHistory) ? legacyHistory : [];
+  const firstPrompt = messages.find((message: DisplayMessage) => message.role === "user")?.content || "";
+  const title = firstPrompt.trim()
+    ? firstPrompt.trim().replace(/\s+/g, " ").slice(0, 42)
+    : (messages.length || history.length ? "Previous chat" : "New chat");
+  const now = Date.now();
+  return [{ id: crypto.randomUUID(), title, createdAt: now, updatedAt: now, messages, history }];
+}
+
 function createEmptyWorkspace(title = "Untitled drawing"): WorkspaceData {
   const now = Date.now();
-  return { id: crypto.randomUUID(), title, activeDrawingId: null, createdAt: now, updatedAt: now,
-    drawings: [], messages: [], history: [], board: { elements: [], appState: {}, files: {} } };
+  const chat = createEmptyChat();
+  return {
+    id: crypto.randomUUID(), title, activeDrawingId: null, createdAt: now, updatedAt: now,
+    drawings: [], messages: [], history: [], chats: [chat], activeChatId: chat.id,
+    board: { elements: [], appState: {}, files: {} }
+  };
 }
+
 function loadWorkspace(): WorkspaceData {
   try {
     const raw = localStorage.getItem(WORKSPACE_KEY) || localStorage.getItem(LEGACY_WORKSPACE_KEY);
@@ -63,14 +111,20 @@ function loadWorkspace(): WorkspaceData {
       const saved = JSON.parse(raw);
       if (saved && saved.board) {
         const base = createEmptyWorkspace(typeof saved.title === "string" ? saved.title : "Untitled drawing");
+        const chats = restoreChatSessions(saved.chats, saved.messages, saved.history);
+        const activeChatId = typeof saved.activeChatId === "string" && chats.some((chat) => chat.id === saved.activeChatId)
+          ? saved.activeChatId
+          : chats[0]?.id || null;
+        const activeChat = chats.find((chat) => chat.id === activeChatId);
         return {
           ...base, id: typeof saved.id === "string" ? saved.id : base.id,
           title: typeof saved.title === "string" ? saved.title : base.title,
           activeDrawingId: typeof saved.activeDrawingId === "string" ? saved.activeDrawingId : null,
           createdAt: Number(saved.createdAt) || base.createdAt, updatedAt: Number(saved.updatedAt) || base.updatedAt,
           drawings: Array.isArray(saved.drawings) ? saved.drawings.filter((item: any) => item && typeof item.id === "string" && item.board) : [],
-          messages: Array.isArray(saved.messages) ? saved.messages : [],
-          history: Array.isArray(saved.history) ? saved.history : [],
+          chats, activeChatId,
+          messages: activeChat?.messages || [],
+          history: activeChat?.history || [],
           board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [],
             appState: saved.board.appState || {}, files: saved.board.files || {} }
         };
@@ -78,14 +132,6 @@ function loadWorkspace(): WorkspaceData {
     }
   } catch { /* Recover with a clean drawing. */ }
   return createEmptyWorkspace();
-}
-
-function readModelPreference(): string {
-  try {
-    return localStorage.getItem(MODEL_KEY) || "";
-  } catch {
-    return "";
-  }
 }
 
 function splitSpeechText(raw: string, maxLength = 220): string[] {
@@ -436,7 +482,6 @@ function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
 
 async function streamCompletion(
   history: LlmMessage[],
-  model: string,
   signal: AbortSignal,
   onEvent: (event: Record<string, any>) => void,
   workspaceContext: string
@@ -444,7 +489,7 @@ async function streamCompletion(
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages: history, workspaceContext }),
+    body: JSON.stringify({ messages: history, workspaceContext }),
     signal
   });
   if (!response.ok) {
