@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.0",
-    "@mediapipe/tasks-audio": "1.2.3",
+    "@mediapipe/tasks-audio": "1.4.0",
     "@mediapipe/tasks-vision": "1.2.3",
     "dotenv": "^16.4.7",
     "phonon-tts": "0.9.0",
