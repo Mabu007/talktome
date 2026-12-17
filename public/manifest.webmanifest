@@ -1,9 +1,9 @@
 {
-  "name": "eSirVibe Learning Companion",
+  "name": "eSirVibe Visual Learning Workspace",
   "short_name": "eSirVibe",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f7f7fb",
-  "theme_color": "#f7f7fb",
-  "description": "A personal learning companion for explanations, practice and study sessions."
+  "background_color": "#f7f7f5",
+  "theme_color": "#f7f7f5",
+  "description": "An infinite visual learning workspace with Sir Vibe, MediaPipe voice and presence features."
 }

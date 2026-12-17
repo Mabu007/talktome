@@ -1,90 +1,67 @@
-# eSirVibe Learning Companion
+# eSirVibe — Visual Learning Workspace
 
-eSirVibe is an educational learning companion. Learners choose a subject and topic, ask questions in natural language, work through explanations and examples, practise one question at a time, and return to saved study sessions.
+eSirVibe opens directly into an infinite whiteboard with Sir Vibe, the animated flame-head companion. The board is the product surface: draw, explain, brainstorm, organise ideas and build learning maps without setting up any accounts or API keys first.
 
-## What the app does
+## What works immediately
 
-- Personal tutor: subject-aware explanations, worked examples, practice questions, summaries and guided homework help.
-- Learner accounts: email/password sign-in through Firebase Authentication.
-- Saved learning: study sessions and message history stored in Cloud Firestore under the signed-in learner's UID.
-- Progress view: a factual activity record showing sessions, messages and subjects explored. It does not invent mastery scores or time studied.
-- Voice: browser speech recognition for dictated questions and system speech synthesis for reading tutor answers aloud. Browser voice support and language availability vary.
-- Installable shell: a lightweight PWA shell. The tutor requires an internet connection for OpenRouter and Firebase requests.
+- **Infinite whiteboard:** Excalidraw with drawing tools, grid/dots/blank backgrounds and one continuous canvas.
+- **Sir Vibe:** animated flame-head character with expressive eyes, mouth movement, gaze tracking, drag positioning and Talk control.
+- **Local demo agent:** works without API credentials. It can create example flowcharts for machine learning, voice assistants, maths, photosynthesis and project planning so the whiteboard can be explored immediately.
+- **Workspace nodes:** chat, project and learning nodes share the same board while keeping their own conversations and context.
+- **Local autosave:** board, nodes, conversations and preferences are saved in this browser using the existing TalkToMe storage keys.
+- **MediaPipe presence detection:** the Presence button loads MediaPipe Tasks Vision face detection only after the user enables the camera. No camera starts automatically.
+- **MediaPipe speech output:** Kokoro TTS uses MediaPipe Tasks Audio and loads on demand when Sir Vibe speaks. It downloads a large local model on first use; browser speech synthesis is the fallback if Kokoro cannot load.
+- **Browser speech input:** voice recognition is opt-in and uses the browser's speech recognition support when available.
 
-The application uses Firebase Authentication and Cloud Firestore for application identity and data. It does not use Supabase. OpenRouter is used only as the server-side language-model provider.
+## AI provider is optional
 
-## Stack
+The workspace, whiteboard and local demo agent do **not** require an OpenRouter key. The optional live model provider adds open-ended chat, reasoning and AI-generated board tool calls.
 
-- React 18 + TypeScript + Vite
-- Firebase JavaScript SDK (modular API), Authentication and Cloud Firestore
-- Node.js 24 server / Vercel function
-- OpenRouter chat completions (server-side API key)
-- Browser SpeechRecognition and SpeechSynthesis where supported
+To enable it later, set these server-side variables:
 
-## Firebase setup
+    OPENROUTER_API_KEY=
+    OPENROUTER_MODEL=openai/gpt-4o-mini
 
-1. Create or select a project in the Firebase Console and register a Web App.
-2. In Authentication -> Sign-in method, enable Email/Password.
-3. Create a Cloud Firestore database.
-4. Copy the web app's API key, Auth domain, Project ID and App ID into the VITE_FIREBASE_* variables below.
-5. Set FIREBASE_PROJECT_ID to the same project ID. The Node server uses it to verify Firebase ID tokens before forwarding tutor requests.
-6. Publish the included Firestore rules:
+Never prefix the key with `VITE_` or expose it in browser code. Without the key, the app stays in local demo mode instead of showing a setup blocker.
 
-    firebase deploy --only firestore:rules
-
-The rules restrict every user document and subcollection to the matching authenticated UID. Do not replace them with public read/write rules.
-
-### Environment variables
-
-Copy .env.example to .env and set these values:
-
-| Variable | Purpose |
-| --- | --- |
-| VITE_FIREBASE_API_KEY | Firebase Web App API key |
-| VITE_FIREBASE_AUTH_DOMAIN | Firebase Authentication domain |
-| VITE_FIREBASE_PROJECT_ID | Firebase project ID used by the browser |
-| VITE_FIREBASE_APP_ID | Firebase Web App ID |
-| FIREBASE_PROJECT_ID | Same project ID, used by server-side token verification |
-| OPENROUTER_API_KEY | Secret OpenRouter key; server-side only |
-| OPENROUTER_MODEL | Model identifier, defaults to openai/gpt-4o-mini |
-| APP_URL | Application URL sent as OpenRouter metadata |
-
-Firebase web configuration values are designed to be included in browser apps; protect your data with Authentication and Firestore Security Rules. Never put the OpenRouter key in a VITE_ variable.
-
-For Vercel, configure the four VITE_FIREBASE_* values as build environment variables, and configure FIREBASE_PROJECT_ID and OPENROUTER_API_KEY for the server runtime. The project ID values must match.
+Hosted speech-to-text is also optional. Browser speech recognition works without STT API credentials.
 
 ## Run locally
 
-Requirements: Node.js 24.12 or newer (Node 24.x).
+Requirements: Node.js 20.11 or newer.
 
     npm install
-    cp .env.example .env
-    # Fill in Firebase and OpenRouter values in .env
     npm run dev
 
-Open http://localhost:5173.
+Open http://localhost:5173. You do not need to create a `.env` file to open the whiteboard.
 
-Production-style local run:
+For production-style local serving:
 
     npm run build
     npm start
 
-## Firestore data model
+## MediaPipe components
 
-Each learner's data lives below their own document:
+- `@mediapipe/tasks-vision` loads the BlazeFace short-range face detector when Presence is enabled. Detection runs twice per second in the browser. Camera access is opt-in and no video is uploaded or stored by this feature.
+- `@mediapipe/tasks-audio` powers local Kokoro text-to-speech. The model is not downloaded on app startup; it loads only when a voice reply is requested. The initial download is approximately 295 MB. If the model or browser delegate is unavailable, Kokoro falls back to the operating-system/browser voice.
 
-    users/{uid}
-      studySessions/{sessionId}
-        messages/{messageId}
+The MediaPipe model files are downloaded from their published model hosting locations when those optional features are first used.
 
-A study session stores its subject, topic, learner level, tutoring mode, message count and latest activity. Messages store their role, text and creation time. The browser accesses Firestore using the signed-in Firebase user; security rules enforce ownership.
+## Firebase and persistence
 
-## Tutor request security
+The immediate preview uses browser-local persistence so the application can be opened and demonstrated without authentication configuration. Supabase is not used. Firebase Authentication and Firestore can be enabled as the account and cloud-sync layer later without making the whiteboard dependent on Firebase configuration.
 
-The browser obtains a Firebase ID token from the current user and sends it as a bearer token to POST /api/chat. The Node server verifies the token signature against Google's rotating Firebase signing certificates and checks the issuer, audience, expiry and project ID before calling OpenRouter. The OpenRouter API key is never sent to the browser.
+## Optional OpenRouter deployment configuration
 
-## Build checks
+Set `OPENROUTER_API_KEY` in Vercel's server environment when you are ready for the live AI provider. The preview does not need this value to display and use the whiteboard's local demo mode.
 
-    npm run check
-    npm test
-    npm run build
+## Existing workspace compatibility
+
+The existing TalkToMe storage keys are intentionally retained:
+
+- `talktome.workspace.sessions.v1`
+- `talktome.workspace.graph.v1`
+- `talktome.workspace.model.v1`
+- `talktome.workspace.background.v1`
+
+Previously saved local workspaces are loaded and migrated into the shared canvas where possible.
