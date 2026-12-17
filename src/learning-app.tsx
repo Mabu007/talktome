@@ -133,7 +133,7 @@ function AuthScreen() {
         <p>A patient learning companion that explains ideas, works through examples and helps you build real understanding — one question at a time.</p>
         <div className="learning-points"><span><Icon name="check" size={15}/> Learn at your own pace</span><span><Icon name="check" size={15}/> Ask questions in plain language</span><span><Icon name="check" size={15}/> Keep your study sessions</span></div>
       </div>
-      <div className="auth-visual-foot">CURIOUSITY IS A GOOD PLACE TO START.</div>
+      <div className="auth-visual-foot">CURIOSITY IS A GOOD PLACE TO START.</div>
     </div>
     <div className="auth-form-side">
       <form className="auth-form" onSubmit={(event) => void submit(event)}>
@@ -573,3 +573,10 @@ function App() {
 const root = document.getElementById("root");
 if (!root) throw new Error("The learning app root element is missing.");
 createRoot(root).render(<React.StrictMode><App/></React.StrictMode>);
+
+
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/sw.js").catch(() => {
+    // The learning companion remains usable when offline caching is unavailable.
+  });
+}
