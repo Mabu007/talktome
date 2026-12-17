@@ -329,7 +329,7 @@ function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
   }
 
   const linearEquation = prompt.match(/(-?\d*\.?\d*)\s*x\s*([+-]\s*\d+(?:\.\d+)?)?\s*=\s*(-?\d+(?:\.\d+)?)/i);
-  if (linearEquation && /\b(solve|equation|maths|mathematics|algebra)\b|=/.test(query)) {
+  if (linearEquation && !/[xX]\\s*(?:\\^2|²)/.test(prompt) && !/quadratic/.test(query) && /\b(solve|equation|maths|mathematics|algebra)\b|=/.test(query)) {
     const rawA = linearEquation[1];
     const coefficient = !rawA || rawA === "+" ? 1 : rawA === "-" ? -1 : Number(rawA);
     const rawB = linearEquation[2] || "0";
@@ -462,7 +462,7 @@ function App() {
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [drawingsOpen, setDrawingsOpen] = useState(false);
-  const [chatPosition, setChatPosition] = useState({ x: 24, y: 76 });
+  const [chatPosition, setChatPosition] = useState({ x: 24, y: 20 });
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraProviderRef = useRef<CameraPresenceProvider | null>(null);
   const apiRef = useRef<CanvasApi | null>(null);
@@ -1138,9 +1138,11 @@ function App() {
     const start = chatDragRef.current;
     const stage = stageRef.current;
     if (!start || start.pointerId !== event.pointerId || !stage) return;
+    const panelWidth = Math.min(360, Math.max(0, stage.clientWidth - 16));
+    const panelHeight = Math.min(560, Math.max(0, stage.clientHeight - 24));
     setChatPosition({
-      x: Math.max(8, Math.min(stage.clientWidth - 330, start.left + event.clientX - start.x)),
-      y: Math.max(8, Math.min(stage.clientHeight - 150, start.top + event.clientY - start.y))
+      x: Math.max(8, Math.min(stage.clientWidth - panelWidth - 8, start.left + event.clientX - start.x)),
+      y: Math.max(8, Math.min(stage.clientHeight - panelHeight - 8, start.top + event.clientY - start.y))
     });
   }
 
