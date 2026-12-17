@@ -21,7 +21,7 @@ The whiteboard, drawings library, companion and local demo do **not** require an
 To enable it later, set these server-side variables:
 
     OPENROUTER_API_KEY=
-    OPENROUTER_MODEL=openai/gpt-4o-mini
+    Primary_Decision_Model=provider/model-id\n    LLM_Model=provider/model-id\n    OPENROUTER_MODEL=provider/model-id
 
 Never prefix the key with `VITE_` or expose it in browser code. Without the key, the app stays in local demo mode rather than showing a setup blocker.
 
