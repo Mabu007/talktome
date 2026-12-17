@@ -8,7 +8,7 @@ const port = Number(process.env.PORT || 8787);
 const distDirectory = resolve(process.cwd(), "dist");
 const maxJsonBytes = 1024 * 1024;
 const maxAudioBytes = 22 * 1024 * 1024;
-const defaultModel = process.env.Primary_Decision_Model || process.env.LLM_Model || process.env.OPENROUTER_MODEL || "deepseek/deepseek-v4.1-flash";
+const defaultModel = (process.env.Primary_Decision_Model || process.env.LLM_Model || process.env.OPENROUTER_MODEL || "deepseek/deepseek-v4.1-flash").trim();
 const llmBaseUrl = (process.env.LLM_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
 
 type Message = {
@@ -146,11 +146,10 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
     return;
   }
 
-  let payload: { messages?: unknown; model?: unknown; workspaceContext?: unknown };
+  let payload: { messages?: unknown; workspaceContext?: unknown };
   try {
     payload = JSON.parse((await readBody(request, maxJsonBytes)).toString("utf8")) as {
       messages?: unknown;
-      model?: unknown;
       workspaceContext?: unknown;
     };
   } catch (error) {
@@ -166,10 +165,7 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
     return;
   }
 
-  const requestedModel = typeof payload.model === "string" ? payload.model.trim() : "";
-  const model = requestedModel && /^[a-zA-Z0-9._:/-]{2,180}$/.test(requestedModel)
-    ? requestedModel
-    : defaultModel;
+  const model = defaultModel;
   const workspaceContext = typeof payload.workspaceContext === "string"
     ? payload.workspaceContext.slice(0, 16000)
     : "";
@@ -255,47 +251,6 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
       message: error instanceof Error ? error.message : "The assistant request failed."
     });
     response.end();
-  }
-}
-
-async function handleModels(response: ServerResponse): Promise<void> {
-  try {
-    const upstream = await fetch(
-      llmBaseUrl + "/models?supported_parameters=tools%2Ctool_choice&sort=most-popular",
-      {
-        headers: {
-          "Accept": "application/json",
-          ...(process.env.OPENROUTER_API_KEY ? { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY } : {})
-        },
-        signal: AbortSignal.timeout(12000)
-      }
-    );
-    if (!upstream.ok) throw new Error("OpenRouter model catalogue returned " + upstream.status + ".");
-    const result = await upstream.json() as {
-      data?: Array<{
-        id?: string;
-        name?: string;
-        context_length?: number;
-        description?: string;
-        pricing?: { prompt?: string; completion?: string };
-        supported_parameters?: string[];
-      }>;
-    };
-    const models = (result.data || [])
-      .filter((item) => typeof item.id === "string")
-      .slice(0, 160)
-      .map((item) => ({
-        id: item.id,
-        name: item.name || item.id,
-        contextLength: item.context_length || null,
-        promptPrice: item.pricing?.prompt || null,
-        completionPrice: item.pricing?.completion || null
-      }));
-    sendJson(response, 200, { models });
-  } catch (error) {
-    sendJson(response, 502, {
-      error: error instanceof Error ? error.message : "Unable to load OpenRouter models."
-    });
   }
 }
 
@@ -403,16 +358,9 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
 
   if (request.method === "GET" && url.pathname === "/api/config") {
     sendJson(response, 200, {
-      llmConfigured: Boolean(process.env.OPENROUTER_API_KEY),
-      provider: "OpenRouter",
-      model: defaultModel,
+      llmConfigured: Boolean(process.env.OPENROUTER_API_KEY && defaultModel),
       sttConfigured: Boolean(process.env.STT_BASE_URL && process.env.STT_API_KEY && process.env.STT_MODEL)
     });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/api/models") {
-    void handleModels(response);
     return;
   }
 
