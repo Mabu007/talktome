@@ -59,8 +59,8 @@ export function SirVibes({
     setDirection("still");
   };
 
-  const gazeX = mood === "thinking" ? -.72 : mood === "confused" ? .58 : gaze.x;
-  const gazeY = mood === "thinking" ? -.62 : mood === "confused" ? .18 : gaze.y;
+  const gazeX = Math.max(-1, Math.min(1, gaze.x));
+  const gazeY = Math.max(-1, Math.min(1, gaze.y));
   const mouthOpen = mood === "speaking";
   const mouthHeight = Math.max(7, Math.min(19, 7 + voiceLevel * 12));
   const classes = [
@@ -93,13 +93,13 @@ export function SirVibes({
 
           <g className="sirvibes-flame-shape">
             <path className="sirvibes-flame-left"
-              d="M47 171 C29 157 20 137 28 107 C34 128 48 141 66 149 C57 156 51 164 47 171 Z"
+              d="M47 164 C27 145 25 117 43 88 C44 111 59 132 81 145 C66 150 55 157 47 164 Z"
               fill="url(#sir-flame-fill)"/>
             <path className="sirvibes-flame-center"
-              d="M78 153 C49 119 54 78 88 43 C107 24 128 11 153 3 C127 39 112 69 115 99 C117 119 130 137 149 153 C125 143 100 144 78 153 Z"
+              d="M79 154 C55 124 60 82 91 48 C108 29 128 14 149 5 C130 40 119 71 121 100 C123 122 137 140 158 155 C132 145 104 145 79 154 Z"
               fill="url(#sir-flame-fill)"/>
             <path className="sirvibes-flame-right"
-              d="M119 153 C108 121 128 91 160 68 C178 55 198 45 220 39 C195 68 193 90 207 115 C218 134 230 151 230 172 C204 150 162 145 119 153 Z"
+              d="M128 155 C114 126 130 96 160 73 C179 58 199 48 219 41 C199 70 197 95 210 119 C222 141 232 158 230 177 C204 154 168 146 128 155 Z"
               fill="url(#sir-flame-fill)"/>
             <path className="sirvibes-flame-head"
               d="M28 147 C49 119 81 109 114 120 C145 107 181 120 204 146 C230 176 230 214 208 242 C185 269 149 280 110 273 C68 267 35 244 21 211 C11 187 14 165 28 147 Z"
@@ -108,12 +108,14 @@ export function SirVibes({
 
           <g className="sirvibes-face">
             <g className="sirvibes-eye sirvibes-eye-left">
-              <ellipse cx="91" cy="174" rx="31" ry="39" fill="#fff2de"/>
-              <ellipse cx={110 + gazeX * 8} cy={174 + gazeY * 6} rx="13" ry="22" fill="#050505"/>
+              <ellipse cx="91" cy="174" rx="28" ry="35" fill="#fff2de"/>
+              <ellipse className="sirvibes-eye-pupil" cx={91 + gazeX * 10} cy={174 + gazeY * 13} rx="11.5" ry="18" fill="#080808"/>
+              <circle cx={87 + gazeX * 10} cy={168 + gazeY * 13} r="3.5" fill="#fff"/>
             </g>
             <g className="sirvibes-eye sirvibes-eye-right">
-              <ellipse cx="160" cy="157" rx="29" ry="37" fill="#fff2de"/>
-              <ellipse cx={176 + gazeX * 7} cy={157 + gazeY * 6} rx="12" ry="20" fill="#050505"/>
+              <ellipse cx="160" cy="174" rx="28" ry="35" fill="#fff2de"/>
+              <ellipse className="sirvibes-eye-pupil" cx={160 + gazeX * 10} cy={174 + gazeY * 13} rx="11.5" ry="18" fill="#080808"/>
+              <circle cx={156 + gazeX * 10} cy={168 + gazeY * 13} r="3.5" fill="#fff"/>
             </g>
             <g className="sirvibes-mouth">
               <ellipse className="sirvibes-mouth-open" cx="130" cy="227" rx="21" ry={mouthHeight}
