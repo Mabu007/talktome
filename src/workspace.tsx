@@ -1399,6 +1399,14 @@ function App() {
     if (speechContext && speechContext.state !== "closed") void speechContext.close();
     voiceQueueRef.current = [];
     if (voiceActiveRef.current) voiceControllerRef.current?.setMuted(false);
+    updateCurrent((session) => {
+      const messages = [...session.messages];
+      const last = messages[messages.length - 1];
+      if (last?.role === "assistant" && last.content === "…") {
+        messages[messages.length - 1] = { role: "assistant", content: "Response stopped." };
+      }
+      return { ...session, messages, updatedAt: Date.now() };
+    });
     setBusy(false);
     busyRef.current = false;
     setNotice("Stopped.");
