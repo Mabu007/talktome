@@ -200,6 +200,13 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
     if (controller.signal.aborted) return;
 
     let upstream: Response;
+    const firstTokenController = new AbortController();
+    const firstTokenTimer = setTimeout(() => firstTokenController.abort(), 12000);
+    const modelSignal = AbortSignal.any([
+      controller.signal,
+      firstTokenController.signal,
+      AbortSignal.timeout(45000)
+    ]);
     try {
       upstream = await fetch(llmBaseUrl + "/chat/completions", {
         method: "POST",
@@ -218,9 +225,10 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
           tool_choice: "auto",
           parallel_tool_calls: false
         }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)])
+        signal: modelSignal
       });
     } catch (error) {
+      clearTimeout(firstTokenTimer);
       if (controller.signal.aborted) return;
       lastError = error instanceof Error ? error.message : "The model request could not connect.";
       continue;
@@ -253,11 +261,13 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
 
         if (typeof delta.content === "string" && delta.content) {
           producedOutput = true;
+          clearTimeout(firstTokenTimer);
           emitSse(response, { type: "delta", text: delta.content });
         }
 
         const calls = delta.tool_calls as Array<Record<string, unknown>> | undefined;
         if (calls) {
+          if (calls.length) clearTimeout(firstTokenTimer);
           for (const call of calls) {
             const index = Number(call.index || 0);
             const existing = toolCalls.get(index) || { id: "", name: "", arguments: "" };
@@ -270,10 +280,13 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
         }
       }
     } catch (error) {
+      clearTimeout(firstTokenTimer);
       if (controller.signal.aborted) return;
       lastError = error instanceof Error ? error.message : "The model stream failed.";
       if (producedOutput) break;
       continue;
+    } finally {
+      clearTimeout(firstTokenTimer);
     }
 
     const completedCalls = Array.from(toolCalls.values()).filter((call) => call.id && call.name);
