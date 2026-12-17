@@ -7,6 +7,7 @@ import "./workspace.css";
 import { VoiceInputController } from "./voice-input";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
+import type { PhononTTS as PhononTtsEngine } from "phonon-tts";
 
 type CanvasApi = {
   getSceneElements: () => any[];
@@ -25,20 +26,24 @@ type LlmMessage = {
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 };
 type BoardState = { elements: any[]; appState: Record<string, any>; files: Record<string, any> };
+type ChatDocument = {
+  id: string; title: string; createdAt: number; updatedAt: number;
+  messages: DisplayMessage[]; history: LlmMessage[];
+};
 type DrawingDocument = {
   id: string; title: string; createdAt: number; updatedAt: number;
   board: BoardState; messages: DisplayMessage[]; history: LlmMessage[];
+  chats?: ChatDocument[]; activeChatId?: string | null;
 };
 type WorkspaceData = {
   id: string; title: string; activeDrawingId: string | null; createdAt: number; updatedAt: number;
   drawings: DrawingDocument[]; messages: DisplayMessage[]; history: LlmMessage[]; board: BoardState;
+  chats: ChatDocument[]; activeChatId: string | null;
 };
-type OpenRouterModel = { id: string; name: string; contextLength?: number | null; promptPrice?: string | null; completionPrice?: string | null };
 type ToolCall = { id: string; name: string; arguments: string };
 
 const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
 const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
-const MODEL_KEY = "talktome.workspace.model.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
@@ -51,11 +56,54 @@ function readBackgroundPreference(): BackgroundMode {
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
+function createEmptyChat(title = "New chat"): ChatDocument {
+  const now = Date.now();
+  return { id: crypto.randomUUID(), title, createdAt: now, updatedAt: now, messages: [], history: [] };
+}
+
+function restoreChatSessions(
+  savedChats: unknown,
+  legacyMessages: unknown,
+  legacyHistory: unknown
+): ChatDocument[] {
+  if (Array.isArray(savedChats)) {
+    const restored = savedChats
+      .filter((chat: any) => chat && typeof chat === "object")
+      .map((chat: any) => ({
+        id: typeof chat.id === "string" ? chat.id : crypto.randomUUID(),
+        title: typeof chat.title === "string" && chat.title.trim() ? chat.title : "New chat",
+        createdAt: Number(chat.createdAt) || Date.now(),
+        updatedAt: Number(chat.updatedAt) || Date.now(),
+        messages: Array.isArray(chat.messages)
+          ? chat.messages.filter((message: any) => message && (message.role === "user" || message.role === "assistant") && typeof message.content === "string")
+          : [],
+        history: Array.isArray(chat.history) ? chat.history : []
+      }));
+    if (restored.length) return restored;
+  }
+
+  const messages = Array.isArray(legacyMessages)
+    ? legacyMessages.filter((message: any) => message && (message.role === "user" || message.role === "assistant") && typeof message.content === "string")
+    : [];
+  const history = Array.isArray(legacyHistory) ? legacyHistory : [];
+  const firstPrompt = messages.find((message: DisplayMessage) => message.role === "user")?.content || "";
+  const title = firstPrompt.trim()
+    ? firstPrompt.trim().replace(/\s+/g, " ").slice(0, 42)
+    : (messages.length || history.length ? "Previous chat" : "New chat");
+  const now = Date.now();
+  return [{ id: crypto.randomUUID(), title, createdAt: now, updatedAt: now, messages, history }];
+}
+
 function createEmptyWorkspace(title = "Untitled drawing"): WorkspaceData {
   const now = Date.now();
-  return { id: crypto.randomUUID(), title, activeDrawingId: null, createdAt: now, updatedAt: now,
-    drawings: [], messages: [], history: [], board: { elements: [], appState: {}, files: {} } };
+  const chat = createEmptyChat();
+  return {
+    id: crypto.randomUUID(), title, activeDrawingId: null, createdAt: now, updatedAt: now,
+    drawings: [], messages: [], history: [], chats: [chat], activeChatId: chat.id,
+    board: { elements: [], appState: {}, files: {} }
+  };
 }
+
 function loadWorkspace(): WorkspaceData {
   try {
     const raw = localStorage.getItem(WORKSPACE_KEY) || localStorage.getItem(LEGACY_WORKSPACE_KEY);
@@ -63,14 +111,20 @@ function loadWorkspace(): WorkspaceData {
       const saved = JSON.parse(raw);
       if (saved && saved.board) {
         const base = createEmptyWorkspace(typeof saved.title === "string" ? saved.title : "Untitled drawing");
+        const chats = restoreChatSessions(saved.chats, saved.messages, saved.history);
+        const activeChatId = typeof saved.activeChatId === "string" && chats.some((chat) => chat.id === saved.activeChatId)
+          ? saved.activeChatId
+          : chats[0]?.id || null;
+        const activeChat = chats.find((chat) => chat.id === activeChatId);
         return {
           ...base, id: typeof saved.id === "string" ? saved.id : base.id,
           title: typeof saved.title === "string" ? saved.title : base.title,
           activeDrawingId: typeof saved.activeDrawingId === "string" ? saved.activeDrawingId : null,
           createdAt: Number(saved.createdAt) || base.createdAt, updatedAt: Number(saved.updatedAt) || base.updatedAt,
           drawings: Array.isArray(saved.drawings) ? saved.drawings.filter((item: any) => item && typeof item.id === "string" && item.board) : [],
-          messages: Array.isArray(saved.messages) ? saved.messages : [],
-          history: Array.isArray(saved.history) ? saved.history : [],
+          chats, activeChatId,
+          messages: activeChat?.messages || [],
+          history: activeChat?.history || [],
           board: { elements: Array.isArray(saved.board.elements) ? saved.board.elements : [],
             appState: saved.board.appState || {}, files: saved.board.files || {} }
         };
@@ -78,14 +132,6 @@ function loadWorkspace(): WorkspaceData {
     }
   } catch { /* Recover with a clean drawing. */ }
   return createEmptyWorkspace();
-}
-
-function readModelPreference(): string {
-  try {
-    return localStorage.getItem(MODEL_KEY) || "";
-  } catch {
-    return "";
-  }
 }
 
 function splitSpeechText(raw: string, maxLength = 220): string[] {
@@ -436,7 +482,6 @@ function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
 
 async function streamCompletion(
   history: LlmMessage[],
-  model: string,
   signal: AbortSignal,
   onEvent: (event: Record<string, any>) => void,
   workspaceContext: string
@@ -444,7 +489,7 @@ async function streamCompletion(
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages: history, workspaceContext }),
+    body: JSON.stringify({ messages: history, workspaceContext }),
     signal
   });
   if (!response.ok) {
@@ -476,13 +521,8 @@ async function streamCompletion(
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
-  const [models, setModels] = useState<OpenRouterModel[]>([]);
-  const [selectedModel, setSelectedModel] = useState(readModelPreference);
-  const [providerConfigured, setProviderConfigured] = useState(false);
-  const [defaultModel, setDefaultModel] = useState("");
+  const [llmConfigured, setLlmConfigured] = useState(false);
   const [sttConfigured, setSttConfigured] = useState(false);
-  const [llmTestStatus, setLlmTestStatus] = useState("");
-  const [testingLlm, setTestingLlm] = useState(false);
   const [panel, setPanel] = useState<"assistant" | null>(null);
   const [draft, setDraft] = useState("");
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("voice");
@@ -503,8 +543,6 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("Saved locally");
   const [notice, setNotice] = useState("");
-  const [loadingModels, setLoadingModels] = useState(false);
-  const [modelSearch, setModelSearch] = useState("");
   const [drawingsOpen, setDrawingsOpen] = useState(false);
   const [renamingDrawingId, setRenamingDrawingId] = useState<string | null>(null);
   const [renameDrawingTitle, setRenameDrawingTitle] = useState("");
@@ -516,9 +554,18 @@ function App() {
   const voiceActiveRef = useRef(false);
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const llmConfiguredRef = useRef(false);
+  const llmConfigReadyRef = useRef(false);
   const persistTimer = useRef<number | null>(null);
+  const workspacePersistTimer = useRef<number | null>(null);
+  const workspaceRef = useRef(workspace);
+  const lastPersistedWorkspaceRef = useRef("");
   const lastCanvasChangeRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const phononRef = useRef<PhononTtsEngine | null>(null);
+  const phononLoadingRef = useRef<Promise<PhononTtsEngine> | null>(null);
+  const speechAbortRef = useRef<AbortController | null>(null);
+  const speechContextRef = useRef<AudioContext | null>(null);
   const sirManuallyMovedRef = useRef(false);
   const chatDragRef = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
@@ -527,47 +574,93 @@ function App() {
   const voiceControllerRef = useRef<VoiceInputController | null>(null);
   const voiceQueueRef = useRef<string[]>([]);
   const voicePromptRef = useRef<(text: string) => void>(() => undefined);
+  workspaceRef.current = workspace;
   const currentDrawingId = workspace.activeDrawingId;
   const updateCurrent = useCallback((updater: (current: WorkspaceData) => WorkspaceData) => {
     setWorkspace((previous) => {
-      const next = updater(previous);
+      let next = updater(previous);
+      const chatChanged = next.activeChatId !== previous.activeChatId ||
+        next.messages !== previous.messages || next.history !== previous.history;
+      const activeChat = next.chats.find((chat) => chat.id === next.activeChatId);
+      if (activeChat && chatChanged) {
+        const firstPrompt = next.messages.find((message) => message.role === "user")?.content || "";
+        const title = activeChat.title === "New chat" && firstPrompt.trim()
+          ? firstPrompt.trim().replace(/\s+/g, " ").slice(0, 42)
+          : activeChat.title;
+        const chatUpdatedAt = Date.now();
+        next = {
+          ...next,
+          chats: next.chats.map((chat) => chat.id === activeChat.id
+            ? { ...chat, title, messages: next.messages, history: next.history, updatedAt: chatUpdatedAt }
+            : chat)
+        };
+      }
       if (!next.activeDrawingId) return next;
       const updatedAt = Date.now();
-      const saved: DrawingDocument = { id: next.activeDrawingId, title: next.title, createdAt: next.createdAt,
-        updatedAt, board: next.board, messages: next.messages, history: next.history };
-      return { ...next, updatedAt,
-        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId ? saved : drawing) };
+      const saved: DrawingDocument = {
+        id: next.activeDrawingId, title: next.title, createdAt: next.createdAt, updatedAt,
+        board: next.board, messages: next.messages, history: next.history,
+        chats: next.chats, activeChatId: next.activeChatId
+      };
+      return {
+        ...next, updatedAt,
+        drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId ? saved : drawing)
+      };
     });
   }, []);
 
   const workspaceContext = useMemo(() => JSON.stringify({
-    description: "One continuous visual learning canvas. The current drawing and its conversation are the only workspace context.",
+    description: "The active conversation and current whiteboard. Use recent conversation and visible board content only when relevant.",
     drawingTitle: workspace.title,
+    activeChatTitle: workspace.chats.find((chat) => chat.id === workspace.activeChatId)?.title || "New chat",
     elementCount: workspace.board.elements.length,
     recentConversation: workspace.messages.slice(-8).map((message) => ({ role: message.role, excerpt: message.content.slice(0, 280) })),
     visibleBoardContent: workspace.board.elements.slice(0, 80).map((element: any) => ({
       type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
       text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
     }))
-  }), [workspace.title, workspace.board.elements, workspace.messages]);
+  }), [workspace.title, workspace.chats, workspace.activeChatId, workspace.board.elements, workspace.messages]);
 
-  useEffect(() => {
+  const persistWorkspaceNow = useCallback((snapshot: WorkspaceData) => {
     try {
-      localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
-      // A pending canvas debounce means there are still newer edits to persist.
-      if (persistTimer.current === null) setStatus("Saved locally");
+      const serialized = JSON.stringify(snapshot);
+      if (serialized === lastPersistedWorkspaceRef.current) return;
+      localStorage.setItem(WORKSPACE_KEY, serialized);
+      lastPersistedWorkspaceRef.current = serialized;
+      setStatus("Saved locally");
     } catch {
       setStatus("Storage full");
     }
-  }, [workspace]);
+  }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(MODEL_KEY, selectedModel);
-    } catch {
-      // Preferences are optional when storage is disabled.
-    }
-  }, [selectedModel]);
+    if (workspacePersistTimer.current !== null) window.clearTimeout(workspacePersistTimer.current);
+    const timer = window.setTimeout(() => {
+      workspacePersistTimer.current = null;
+      persistWorkspaceNow(workspace);
+    }, 900);
+    workspacePersistTimer.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (workspacePersistTimer.current === timer) workspacePersistTimer.current = null;
+    };
+  }, [workspace, persistWorkspaceNow]);
+
+  useEffect(() => {
+    const flushWorkspace = () => {
+      if (workspacePersistTimer.current !== null) window.clearTimeout(workspacePersistTimer.current);
+      workspacePersistTimer.current = null;
+      try {
+        const serialized = JSON.stringify(workspaceRef.current);
+        if (serialized !== lastPersistedWorkspaceRef.current) {
+          localStorage.setItem(WORKSPACE_KEY, serialized);
+          lastPersistedWorkspaceRef.current = serialized;
+        }
+      } catch { /* Keep the last successful local snapshot. */ }
+    };
+    window.addEventListener("pagehide", flushWorkspace);
+    return () => window.removeEventListener("pagehide", flushWorkspace);
+  }, []);
 
   useEffect(() => {
     try {
@@ -598,7 +691,10 @@ function App() {
     voiceControllerRef.current = voice;
     return () => {
       void voice.stop();
+      speechAbortRef.current?.abort();
       window.speechSynthesis?.cancel();
+      if (speechContextRef.current && speechContextRef.current.state !== "closed") void speechContextRef.current.close();
+      phononRef.current?.dispose();
       voiceControllerRef.current = null;
     };
   }, []);
@@ -634,15 +730,17 @@ function App() {
       .then((response) => response.json())
       .then((data) => {
         if (cancelled) return;
-        const configured = Boolean(data.llmConfigured);
-        const preferredModel = typeof data.model === "string" ? data.model : "";
-        setProviderConfigured(configured);
-        setDefaultModel(preferredModel);
+        llmConfiguredRef.current = Boolean(data.llmConfigured);
+        llmConfigReadyRef.current = true;
+        setLlmConfigured(llmConfiguredRef.current);
         setSttConfigured(Boolean(data.sttConfigured));
-        if (configured) void refreshModels(preferredModel);
       })
       .catch(() => {
-        if (!cancelled) setProviderConfigured(false);
+        if (!cancelled) {
+          llmConfiguredRef.current = false;
+          llmConfigReadyRef.current = true;
+          setLlmConfigured(false);
+        }
       });
     return () => { cancelled = true; };
   }, []);
@@ -676,27 +774,6 @@ function App() {
     window.addEventListener("resize", placeCompanion);
     return () => { observer?.disconnect(); window.removeEventListener("resize", placeCompanion); };
   }, []);
-
-  async function refreshModels(preferredModel = defaultModel) {
-    setLoadingModels(true);
-    try {
-      const response = await fetch("/api/models");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not fetch models.");
-      const list = (data.models || []) as OpenRouterModel[];
-      setModels(list);
-      setSelectedModel((current) => {
-        if (current && list.some((model) => model.id === current)) return current;
-        if (preferredModel && list.some((model) => model.id === preferredModel)) return preferredModel;
-        return list[0]?.id || "openai/gpt-4o-mini";
-      });
-    } catch {
-      // Model discovery is optional. Local demo mode remains available offline.
-      setModels([]);
-    } finally {
-      setLoadingModels(false);
-    }
-  }
 
   const onCanvasReady = useCallback((api: CanvasApi | null) => {
     apiRef.current = api;
@@ -737,8 +814,7 @@ function App() {
     if (signature === lastCanvasChangeRef.current) return;
     lastCanvasChangeRef.current = signature;
 
-    if (persistTimer.current) window.clearTimeout(persistTimer.current);
-    setStatus("Saving…");
+    if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
     persistTimer.current = window.setTimeout(() => {
       persistTimer.current = null;
       setWorkspace((previous) => {
@@ -749,7 +825,8 @@ function App() {
         return {
           ...next,
           drawings: next.drawings.map((drawing) => drawing.id === next.activeDrawingId
-            ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history, updatedAt }
+            ? { ...drawing, board: nextBoard, messages: next.messages, history: next.history,
+                chats: next.chats, activeChatId: next.activeChatId, updatedAt }
             : drawing)
         };
       });
@@ -760,43 +837,137 @@ function App() {
     updateCurrent((current) => ({ ...current, messages: [...current.messages, { role: "assistant", content: text }], updatedAt: Date.now() }));
   };
 
-  async function speakVoiceReply(text: string): Promise<void> {
-    const synthesis = window.speechSynthesis;
-    if (!synthesis) throw new Error("This browser does not provide speech synthesis.");
-    const chunks = splitSpeechText(text);
-    if (!chunks.length) return;
+  async function ensurePhonon(): Promise<PhononTtsEngine> {
+    if (phononRef.current) return phononRef.current;
+    if (phononLoadingRef.current) return phononLoadingRef.current;
 
-    // Pause recognition while Sir Vibe speaks so the microphone cannot transcribe its own output.
-    const voice = voiceControllerRef.current;
-    voice?.setMuted(true);
+    const loading = (async () => {
+      const { PhononTTS } = await import("phonon-tts");
+      const engine = await PhononTTS.load({
+        model: "hf://gradium/phonon-31m-en",
+        lang: "en",
+        quant: "q8",
+        device: "auto",
+        threads: "auto",
+        onProgress: ({ loaded, total, cached }) => {
+          if (!voiceActiveRef.current) return;
+          if (cached) setVoiceStatus("Preparing Phonon voice · using cache");
+          else if (typeof total === "number" && total > 0) setVoiceStatus("Loading Phonon voice · " + Math.round((loaded / total) * 100) + "%");
+        }
+      });
+      phononRef.current = engine;
+      if (voiceActiveRef.current) setVoiceStatus("Phonon voice ready · listening");
+      return engine;
+    })();
+
+    phononLoadingRef.current = loading;
+    try {
+      return await loading;
+    } finally {
+      if (phononLoadingRef.current === loading) phononLoadingRef.current = null;
+    }
+  }
+
+  async function playPhononReply(engine: PhononTtsEngine, text: string, signal: AbortSignal): Promise<void> {
+    const audioContext = speechContextRef.current || new AudioContext({ sampleRate: engine.sampleRate });
+    speechContextRef.current = audioContext;
+    if (audioContext.state !== "running") await audioContext.resume();
+    if (signal.aborted) return;
+
+    let scheduledUntil = audioContext.currentTime + 0.025;
+    let playingSources = 0;
+    let streamEnded = false;
+    let finishPlayback: () => void = () => undefined;
+    const playbackDone = new Promise<void>((resolve) => { finishPlayback = resolve; });
+    const checkPlaybackDone = () => {
+      if (streamEnded && playingSources === 0) finishPlayback();
+    };
+    const abortPlayback = () => finishPlayback();
+    signal.addEventListener("abort", abortPlayback, { once: true });
+
+    const speech = engine.stream(splitSpeechText(text).join(" "), { signal });
+    try {
+      for await (const pcm of speech) {
+        if (signal.aborted) break;
+        const buffer = audioContext.createBuffer(1, pcm.length, engine.sampleRate);
+        buffer.getChannelData(0).set(pcm);
+        const source = audioContext.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioContext.destination);
+        playingSources += 1;
+        source.onended = () => {
+          playingSources = Math.max(0, playingSources - 1);
+          checkPlaybackDone();
+        };
+        const startAt = Math.max(scheduledUntil, audioContext.currentTime + 0.01);
+        source.start(startAt);
+        scheduledUntil = startAt + buffer.duration;
+        setSirMood("speaking");
+        setVoiceStatus("Sir Vibe is speaking · Phonon 31M");
+      }
+    } finally {
+      streamEnded = true;
+      checkPlaybackDone();
+      signal.removeEventListener("abort", abortPlayback);
+    }
+    if (!signal.aborted) await playbackDone;
+    await speech.done;
+  }
+
+  async function speakWithBrowserFallback(text: string): Promise<void> {
+    const synthesis = window.speechSynthesis;
+    if (!synthesis) throw new Error("Phonon could not start and browser speech synthesis is unavailable.");
     synthesis.cancel();
     const availableVoices = synthesis.getVoices();
     const preferredVoice = availableVoices.find((item) => item.lang.toLowerCase() === "en-za") ||
       availableVoices.find((item) => item.lang.toLowerCase().startsWith("en-"));
+    for (const chunk of splitSpeechText(text)) {
+      if (!voiceActiveRef.current) break;
+      await new Promise<void>((resolve, reject) => {
+        const utterance = new SpeechSynthesisUtterance(chunk);
+        utterance.lang = "en-ZA";
+        utterance.rate = 1;
+        utterance.pitch = 1;
+        if (preferredVoice) utterance.voice = preferredVoice;
+        utterance.onstart = () => setSirMood("speaking");
+        utterance.onend = () => resolve();
+        utterance.onerror = (event) => {
+          if (event.error === "canceled" || event.error === "interrupted") resolve();
+          else reject(new Error("Browser speech playback failed: " + event.error));
+        };
+        synthesis.speak(utterance);
+      });
+    }
+  }
+
+  async function speakVoiceReply(text: string): Promise<void> {
+    if (!splitSpeechText(text).length) return;
+    const voice = voiceControllerRef.current;
+    const controller = new AbortController();
+    speechAbortRef.current?.abort();
+    speechAbortRef.current = controller;
+    voice?.setMuted(true);
+    window.speechSynthesis?.cancel();
 
     try {
-      for (const chunk of chunks) {
-        if (!voiceActiveRef.current) break;
-        await new Promise<void>((resolve, reject) => {
-          const utterance = new SpeechSynthesisUtterance(chunk);
-          utterance.lang = "en-ZA";
-          utterance.rate = 1;
-          utterance.pitch = 1;
-          if (preferredVoice) utterance.voice = preferredVoice;
-          utterance.onstart = () => {
-            setSirMood("speaking");
-            setVoiceStatus("Sir Vibe is speaking…");
-          };
-          utterance.onend = () => resolve();
-          utterance.onerror = (event) => {
-            if (event.error === "canceled" || event.error === "interrupted") resolve();
-            else reject(new Error("Browser speech playback failed: " + event.error));
-          };
-          synthesis.speak(utterance);
-        });
+      const engine = await ensurePhonon();
+      if (controller.signal.aborted) return;
+      await playPhononReply(engine, text, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const audioContext = speechContextRef.current;
+      speechContextRef.current = null;
+      if (audioContext && audioContext.state !== "closed") void audioContext.close();
+      setVoiceStatus("Phonon unavailable · using browser voice");
+      try {
+        await speakWithBrowserFallback(text);
+      } catch (fallbackError) {
+        throw new Error(fallbackError instanceof Error ? fallbackError.message
+          : error instanceof Error ? error.message : "Speech output failed.");
       }
     } finally {
-      if (voiceActiveRef.current) {
+      if (speechAbortRef.current === controller) speechAbortRef.current = null;
+      if (voiceActiveRef.current && !controller.signal.aborted) {
         voice?.setMuted(false);
         setVoiceStatus("Listening · speak naturally");
       }
@@ -826,16 +997,27 @@ function App() {
     ];
     updateCurrent((session) => ({
       ...session,
-      title: session.title === "Untitled drawing" ? prompt.replace(/\s+/g, " ").slice(0, 42) : session.title,
       updatedAt: Date.now(),
       messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
       history
     }));
 
+    if (!llmConfigReadyRef.current) {
+      try {
+        const configResponse = await fetch("/api/config", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        const config = await configResponse.json();
+        llmConfiguredRef.current = Boolean(config.llmConfigured);
+        setLlmConfigured(llmConfiguredRef.current);
+      } catch {
+        llmConfiguredRef.current = false;
+      }
+      llmConfigReadyRef.current = true;
+    }
+
     let completed = false;
     let spokenReply = "";
     try {
-      if (!providerConfigured) {
+      if (!llmConfiguredRef.current) {
         spokenReply = runLocalDemoAgent(prompt, api);
         history.push({ role: "assistant", content: spokenReply });
         updateCurrent((session) => ({
@@ -866,7 +1048,7 @@ function App() {
       for (let round = 0; round < 5; round += 1) {
         let responseText = "";
         let calls: ToolCall[] = [];
-        await streamCompletion(history, selectedModel || defaultModel || "openai/gpt-4o-mini", controller.signal, (message) => {
+        await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
             const previousText = responseText;
             responseText += message.text;
@@ -893,12 +1075,18 @@ function App() {
             history.push({ role: "assistant", content: responseText });
             spokenReply = responseText;
           } else {
+            const emptyReply = "I didn't receive any text or canvas action from the configured model. Please try again.";
             updateCurrent((session) => ({
               ...session,
-              messages: session.messages.filter((message: DisplayMessage, index: number) =>
-                !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
-              )
+              messages: [
+                ...session.messages.filter((message: DisplayMessage, index: number) =>
+                  !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
+                ),
+                { role: "assistant", content: emptyReply }
+              ]
             }));
+            history.push({ role: "assistant", content: emptyReply });
+            spokenReply = emptyReply;
           }
           completed = true;
           break;
@@ -939,7 +1127,7 @@ function App() {
       if (!completed && !controller.signal.aborted) {
         history.push({ role: "user", content: "Continue from the tool results and briefly report what changed." });
         let responseText = "";
-        await streamCompletion(history, selectedModel || defaultModel || "openai/gpt-4o-mini", controller.signal, (message) => {
+        await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") responseText += message.text;
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
         }, workspaceContext);
@@ -999,6 +1187,38 @@ function App() {
     await processPrompt(draft, false);
   }
 
+  function startNewChat() {
+    if (busyRef.current) stopGeneration();
+    const chat = createEmptyChat();
+    updateCurrent((current) => ({
+      ...current,
+      chats: [chat, ...current.chats],
+      activeChatId: chat.id,
+      messages: [],
+      history: [],
+      updatedAt: Date.now()
+    }));
+    setDraft("");
+    setPanel("assistant");
+    setNotice("New chat started.");
+  }
+
+  function switchChat(chatId: string) {
+    if (chatId === workspace.activeChatId) return;
+    if (busyRef.current) stopGeneration();
+    const chat = workspace.chats.find((item) => item.id === chatId);
+    if (!chat) return;
+    updateCurrent((current) => ({
+      ...current,
+      activeChatId: chat.id,
+      messages: chat.messages,
+      history: chat.history,
+      updatedAt: Date.now()
+    }));
+    setDraft("");
+    setNotice("");
+  }
+
   async function startVoice() {
     if (voiceActiveRef.current) return;
     const voice = voiceControllerRef.current;
@@ -1013,11 +1233,22 @@ function App() {
       voiceActiveRef.current = true;
       setVoiceActive(true);
       setSirMood("listening");
+      try {
+        const audioContext = speechContextRef.current || new AudioContext({ sampleRate: 24000 });
+        speechContextRef.current = audioContext;
+        if (audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
+      } catch { /* Browser speech synthesis remains available as a fallback. */ }
       await voice.start("browser", sttConfigured);
-      setVoiceStatus("Listening · speak naturally");
+      void ensurePhonon().catch(() => {
+        if (voiceActiveRef.current) setVoiceStatus("Phonon unavailable · browser voice fallback ready");
+      });
+      setVoiceStatus(phononRef.current ? "Listening · Phonon voice ready" : "Listening · preparing Phonon voice");
     } catch (error) {
       voiceActiveRef.current = false;
       setVoiceActive(false);
+      const failedAudioContext = speechContextRef.current;
+      speechContextRef.current = null;
+      if (failedAudioContext && failedAudioContext.state !== "closed") void failedAudioContext.close();
       setSirMood("confused");
       setVoiceStatus("Microphone unavailable");
       setNotice(error instanceof Error ? error.message : "Could not start the microphone.");
@@ -1029,7 +1260,12 @@ function App() {
     setVoiceActive(false);
     voiceQueueRef.current = [];
     setVoiceInterim("");
+    speechAbortRef.current?.abort();
+    speechAbortRef.current = null;
     window.speechSynthesis?.cancel();
+    const speechContext = speechContextRef.current;
+    speechContextRef.current = null;
+    if (speechContext && speechContext.state !== "closed") void speechContext.close();
     await voiceControllerRef.current?.stop();
     setSirMouthLevel(0);
     setSirMood("idle");
@@ -1060,7 +1296,12 @@ function App() {
 
   function stopGeneration() {
     abortRef.current?.abort();
+    speechAbortRef.current?.abort();
+    speechAbortRef.current = null;
     window.speechSynthesis?.cancel();
+    const speechContext = speechContextRef.current;
+    speechContextRef.current = null;
+    if (speechContext && speechContext.state !== "closed") void speechContext.close();
     voiceQueueRef.current = [];
     if (voiceActiveRef.current) voiceControllerRef.current?.setMuted(false);
     setBusy(false);
@@ -1092,7 +1333,8 @@ function App() {
       return {
         ...next,
         drawings: previous.drawings.map((drawing) => drawing.id === currentId
-          ? { ...drawing, board: liveBoard, messages: previous.messages, history: previous.history, updatedAt }
+          ? { ...drawing, board: liveBoard, messages: previous.messages, history: previous.history,
+              chats: previous.chats, activeChatId: previous.activeChatId, updatedAt }
           : drawing)
       };
     });
@@ -1129,14 +1371,19 @@ function App() {
     const drawing: DrawingDocument = {
       id, title: workspace.title.trim() || "Untitled drawing",
       createdAt: workspace.createdAt || now, updatedAt: now,
-      board: liveBoard, messages: workspace.messages, history: workspace.history
+      board: liveBoard, messages: workspace.messages, history: workspace.history,
+      chats: workspace.chats, activeChatId: workspace.activeChatId
     };
     lastCanvasChangeRef.current = JSON.stringify(liveBoard);
-    setStatus("Saving…");
-    setWorkspace((previous) => ({
-      ...previous, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
-      drawings: [drawing, ...previous.drawings.filter((item) => item.id !== id)]
-    }));
+    const nextWorkspace: WorkspaceData = {
+      ...workspace, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
+      drawings: [drawing, ...workspace.drawings.filter((item) => item.id !== id)]
+    };
+    workspaceRef.current = nextWorkspace;
+    setWorkspace(nextWorkspace);
+    if (workspacePersistTimer.current !== null) window.clearTimeout(workspacePersistTimer.current);
+    workspacePersistTimer.current = null;
+    persistWorkspaceNow(nextWorkspace);
     setNotice("Drawing saved on this device.");
   }
 
@@ -1144,10 +1391,16 @@ function App() {
     if (id !== workspace.activeDrawingId) flushCurrentDrawing();
     const drawing = workspace.drawings.find((item) => item.id === id);
     if (!drawing) return;
+    const chats = restoreChatSessions(drawing.chats, drawing.messages, drawing.history);
+    const activeChatId = drawing.activeChatId && chats.some((chat) => chat.id === drawing.activeChatId)
+      ? drawing.activeChatId
+      : chats[0]?.id || null;
+    const activeChat = chats.find((chat) => chat.id === activeChatId);
     setWorkspace((previous) => ({
       ...previous, id: drawing.id, title: drawing.title, activeDrawingId: drawing.id,
       createdAt: drawing.createdAt, updatedAt: drawing.updatedAt,
-      board: drawing.board, messages: drawing.messages || [], history: drawing.history || []
+      board: drawing.board, chats, activeChatId,
+      messages: activeChat?.messages || [], history: activeChat?.history || []
     }));
     setDrawingsOpen(false);
     setPanel(workspaceMode === "chat" ? "assistant" : null);
@@ -1203,50 +1456,6 @@ function App() {
       setActiveTool(String(api.getAppState()?.activeTool?.type || type)); setNotice("");
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not activate that canvas tool."); }
   }, []);
-
-  async function testLlmConnection() {
-    const model = selectedModel || defaultModel || "openai/gpt-4o-mini";
-    if (!providerConfigured) {
-      setLlmTestStatus("OpenRouter key is not configured.");
-      return;
-    }
-    setTestingLlm(true);
-    setLlmTestStatus("Testing " + model + "…");
-    let reply = "";
-    let canvasToolConfirmed = false;
-    const controller = new AbortController();
-    try {
-      await streamCompletion(
-        [{ role: "user", content: "For this connection test, you MUST call board_create_text exactly once with text 'AI connection verified', x 0 and y 0. Do not draw anything else and do not answer before making that tool call." }],
-        model,
-        controller.signal,
-        (event) => {
-          if (event.type === "delta" && typeof event.text === "string") reply += event.text;
-          if (event.type === "tool_calls" && Array.isArray(event.calls)) {
-            canvasToolConfirmed = event.calls.some((call: ToolCall) => call.name === "board_create_text");
-          }
-          if (event.type === "error") throw new Error(event.message || "The model request failed.");
-        },
-        ""
-      );
-      if (!canvasToolConfirmed) {
-        throw new Error(reply.trim()
-          ? "Chat is responding, but this model did not return the required canvas tool call. Choose another tool-capable model."
-          : "The model returned no text or canvas tool call.");
-      }
-      setLlmTestStatus("Connected · chat and canvas tools · " + model);
-    } catch (error) {
-      setLlmTestStatus(error instanceof Error ? error.message : "AI connection test failed.");
-    } finally {
-      setTestingLlm(false);
-    }
-  }
-
-  const filteredModels = useMemo(() => {
-    const query = modelSearch.trim().toLowerCase();
-    if (!query) return models;
-    return models.filter((model) => (model.name + " " + model.id).toLowerCase().includes(query));
-  }, [models, modelSearch]);
 
   const toolItems = [
     { type: "selection", label: "Select", icon: "cursor" },
@@ -1328,8 +1537,13 @@ function App() {
         <div className="document-title">
           <input value={workspace.title}
             onChange={(event) => updateCurrent((current) => ({ ...current, title: event.target.value, updatedAt: Date.now() }))}
-            aria-label="Drawing title" placeholder="Untitled drawing"/>
-          <span className="save-state"><i/> {workspace.activeDrawingId ? "Saved drawing" : "Unsaved drawing"} · {status}</span>
+            onBlur={() => {
+              const title = workspace.title.trim() || "Untitled drawing";
+              if (title !== workspace.title) updateCurrent((current) => ({ ...current, title, updatedAt: Date.now() }));
+            }}
+            onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            aria-label="Drawing name — edit to rename" placeholder="Untitled drawing"/>
+          <span className="save-state"><i/> Drawing name</span>
         </div>
 
         <div className="header-toolbar" role="toolbar" aria-label="Whiteboard tools">
@@ -1456,41 +1670,20 @@ function App() {
                 
                   <div className="settings-content profile-settings">
                     <div className="settings-card">
-                      <div className="settings-card-title">
-                        <span className="provider-mark">O</span>
-                        <div><strong>OpenRouter</strong><small>Language model provider</small></div>
-                        <span className={providerConfigured ? "connection-state online" : "connection-state"}>{providerConfigured ? "Connected" : "Local demo"}</span>
-                      </div>
-                      {!providerConfigured && (
-                        <div className="configuration-warning">
-                          Local demo is active. The whiteboard, Sir Vibe and built-in diagram agent work now without credentials. Add an OpenRouter key later for full AI conversations and model selection.
-                        </div>
-                      )}
-                      <label className="setting-label" htmlFor="model-search">Find a model</label>
-                      <input id="model-search" className="model-search" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Search model name or provider…"/>
-                      <label className="setting-label" htmlFor="model-select">Active language model</label>
-                      <select id="model-select" className="model-select" value={selectedModel} onChange={(event) => setSelectedModel(event.target.value)}>
-                        {selectedModel && !models.some((model) => model.id === selectedModel) && <option value={selectedModel}>{selectedModel}</option>}
-                        {filteredModels.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.id}</option>)}
-                      </select>
-                      <div className="model-footnote">{models.length} models with tool-calling support in the catalogue.</div>
-                      <button className="refresh-models" onClick={() => void refreshModels()} disabled={loadingModels}>
-                        {loadingModels ? "Refreshing catalogue…" : "Refresh model catalogue"}
-                      </button>
-                      <button className="test-model-connection" onClick={() => void testLlmConnection()} disabled={!providerConfigured || testingLlm}>
-                        {testingLlm ? "Testing AI connection…" : "Test AI connection"}
-                      </button>
-                      {llmTestStatus && <div className={"model-test-status" + (llmTestStatus.startsWith("Connected") ? " success" : "")} role="status">{llmTestStatus}</div>}
+                      <div className="setting-section-title">AI CONFIGURATION</div>
+                      <p className="privacy-description">The language model, provider and API credentials are configured on the server. The browser does not select a model or receive API keys.</p>
+                      <div className="setting-row"><span>Chat service</span><strong>{llmConfigured ? "Ready" : "Local demo"}</strong></div>
+                      <div className="setting-row"><span>Voice output</span><strong>Phonon 31M · local</strong></div>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">WORKSPACE</div>
                       <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
                       <div className="setting-row"><span>Background</span><strong>{backgroundMode[0].toUpperCase() + backgroundMode.slice(1)}</strong></div>
-                      <div className="setting-row"><span>Autosave</span><strong>On · this browser</strong></div>
+                      <div className="setting-row"><span>Autosave</span><strong>After you pause · this browser</strong></div>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">PRIVACY</div>
-                      <p className="privacy-description">Your OpenRouter key stays on the server. Board content and messages are sent to the selected model when you use AI. Sessions stay in this browser.</p>
+                      <p className="privacy-description">Model credentials stay on the server. Phonon voice output runs on this device after its first model download. Drawings and chats are saved in this browser.</p>
                     </div>
                   </div>
 
@@ -1563,10 +1756,6 @@ function App() {
             onTalkToggle={toggleSirVoice}
           />
 
-          <div className="board-context" aria-label="Current drawing name">
-            {workspace.title.trim() || "Untitled drawing"}
-          </div>
-
           {workspaceMode === "voice" && (
             <div className="voice-dock">
               <button className={voiceActive ? "voice-action active" : "voice-action"} onClick={() => voiceActive ? void stopVoice() : void startVoice()} aria-label={voiceActive ? "Stop voice mode" : "Start voice mode"}>
@@ -1587,43 +1776,82 @@ function App() {
                 onPointerUp={endChatDrag} onPointerCancel={endChatDrag}>
                 <div>
                   <div className="panel-kicker">YOUR VISUAL LEARNING COMPANION</div>
-                  <h2>Chat with Sir Vibe</h2>
+                  <h2>Sir Vibe</h2>
                 </div>
                 <button className="close-panel" onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => setPanel(null)} aria-label="Close chat panel"><Icon name="close"/></button>
               </div>
-              <div className="chat-feed">
-                {(workspace.messages || []).length === 0 && (
-                  <div className="empty-chat">
-                    <span className="empty-icon"><Icon name="board"/></span>
-                    <strong>Think out loud.</strong>
-                    <p>Ask a question, work through a maths problem, or ask Sir Vibe to draw an explanation on the canvas.</p>
-                    <div className="suggestion-list">
-                      <button type="button" onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant <Icon name="arrow"/></button>
-                      <button type="button" onClick={() => setDraft("Teach me the quadratic formula step by step and draw the working.")}>Work through a maths problem <Icon name="arrow"/></button>
-                      <button type="button" onClick={() => setDraft("Explain photosynthesis with a labelled diagram.")}>Explain a topic visually <Icon name="arrow"/></button>
+              <div className="chat-session-layout">
+                <aside className="chat-sessions-pane" aria-label="Chat history">
+                  <div className="chat-sessions-heading">
+                    <span>YOUR CHATS</span>
+                    <button type="button" onClick={startNewChat}><Icon name="plus"/> New</button>
+                  </div>
+                  <div className="chat-session-list">
+                    {workspace.chats.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((chat) => {
+                      const preview = chat.messages[chat.messages.length - 1]?.content || "Start a conversation";
+                      const isActive = chat.id === workspace.activeChatId;
+                      return (
+                        <button
+                          type="button"
+                          key={chat.id}
+                          className={"chat-session-item" + (isActive ? " active" : "")}
+                          onClick={() => switchChat(chat.id)}
+                          aria-current={isActive ? "page" : undefined}
+                        >
+                          <span className="chat-session-icon"><Icon name="message"/></span>
+                          <span className="chat-session-copy">
+                            <strong>{chat.title || "New chat"}</strong>
+                            <small>{preview}</small>
+                          </span>
+                          {isActive && <i className="chat-session-active-dot"/>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </aside>
+                <section className="chat-conversation-pane" aria-label="Active conversation">
+                  <div className="chat-current-heading">
+                    <div>
+                      <span>ACTIVE CONVERSATION</span>
+                      <strong>{workspace.chats.find((chat) => chat.id === workspace.activeChatId)?.title || "New chat"}</strong>
                     </div>
+                    <small>{workspace.messages.length} {workspace.messages.length === 1 ? "message" : "messages"}</small>
                   </div>
-                )}
-                {(workspace.messages || []).map((message: DisplayMessage, index: number) => (
-                  <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
-                    <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
-                    <div className="message-text">{message.content}</div>
+                  <div className="chat-feed">
+                    {(workspace.messages || []).length === 0 && (
+                      <div className="empty-chat">
+                        <span className="empty-icon"><Icon name="board"/></span>
+                        <strong>Think out loud.</strong>
+                        <p>Ask a question, work through a maths problem, or ask Sir Vibe to draw an explanation on the canvas.</p>
+                        <div className="suggestion-list">
+                          <button type="button" onClick={() => setDraft("Draw a simple flowchart showing how an AI voice assistant works.")}>Draw an AI voice assistant <Icon name="arrow"/></button>
+                          <button type="button" onClick={() => setDraft("Teach me the quadratic formula step by step and draw the working.")}>Work through a maths problem <Icon name="arrow"/></button>
+                          <button type="button" onClick={() => setDraft("Explain photosynthesis with a labelled diagram.")}>Explain a topic visually <Icon name="arrow"/></button>
+                        </div>
+                      </div>
+                    )}
+                    {(workspace.messages || []).map((message: DisplayMessage, index: number) => (
+                      <div className={"chat-message " + (message.role === "user" ? "from-user" : "from-assistant")} key={index}>
+                        <div className="message-role">{message.role === "user" ? "YOU" : "eSirVibe"}</div>
+                        <div className="message-text">{message.content}</div>
+                      </div>
+                    ))}
+                    {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
+                    <div ref={messagesEndRef}/>
                   </div>
-                ))}
-                {busy && <div className="thinking-indicator"><span/><span/><span/> Working on it</div>}
-                <div ref={messagesEndRef}/>
+                  <form className="quick-prompt chat-card-composer" onSubmit={submitPrompt}>
+                    <div className="prompt-mark"><Icon name="spark"/></div>
+                    <input value={draft} onChange={(event) => setDraft(event.target.value)}
+                      placeholder="Ask, solve, explain or draw…" aria-label="Ask Sir Vibe" disabled={busy}/>
+                    {busy ? (
+                      <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
+                    ) : (
+                      <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
+                    )}
+                  </form>
+                </section>
               </div>
-              <form className="quick-prompt chat-card-composer" onSubmit={submitPrompt}>
-                <div className="prompt-mark"><Icon name="spark"/></div>
-                <input value={draft} onChange={(event) => setDraft(event.target.value)}
-                  placeholder="Ask, solve, explain or draw…" aria-label="Ask Sir Vibe" disabled={busy}/>
-                {busy ? (
-                  <button type="button" className="prompt-stop" onClick={stopGeneration}>Stop</button>
-                ) : (
-                  <button type="submit" className="prompt-send" disabled={!draft.trim()} aria-label="Send to assistant"><Icon name="send"/></button>
-                )}
-              </form>
             </aside>
           )}
 
