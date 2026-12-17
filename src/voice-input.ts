@@ -47,8 +47,8 @@ interface VoiceInputOptions {
 }
 
 const MEDIAPIPE_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@1.4.0/wasm";
-const PARAKEET_MODEL_URL =
-  "https://huggingface.co/litert-community/parakeet-tdt-0.6b-v3/resolve/main/parakeet_tdt_0.6b_v3_5s_i8_stateful.litertlm";
+const MOONSHINE_MODEL_URL =
+  "https://huggingface.co/litert-community/moonshine-tiny/resolve/main/moonshine_tiny_5s_i8.litertlm";
 const TRANSCRIPTION_CHUNK_MS = 200;
 const SILENCE_FLUSH_MS = 320;
 
@@ -151,7 +151,12 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       }
     }
 
-    this.startBrowserRecognition(hostedEnabled);
+    try {
+      this.startBrowserRecognition(hostedEnabled);
+    } catch (error) {
+      await this.stop();
+      throw error;
+    }
   }
 
   private async startMediaPipe(): Promise<void> {
@@ -167,56 +172,21 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     const fileset = await FilesetResolver.forAudioTasks(MEDIAPIPE_WASM_URL);
     if (!this.active) return;
 
-    this.options.onStatus("Preparing Parakeet speech model · 615 MB first download");
-    const options = {
+    this.options.onStatus("Preparing Moonshine Tiny · 29.7 MB first download");
+    const transcriber = await AudioTranscriber.createFromOptions(fileset, {
       baseOptions: {
-        modelAssetPath: PARAKEET_MODEL_URL,
-        delegate: "GPU" as const
+        modelAssetPath: MOONSHINE_MODEL_URL,
+        delegate: "CPU"
       },
       sampleRateHz: this.context.sampleRate,
       enableInterimResults: true,
-      modelArchitecture: "OMNI" as const
-    };
-
-    let transcriber: MediaPipeAudioTranscriber;
-    if ("gpu" in navigator) {
-      let gpuTranscriber: MediaPipeAudioTranscriber | null = null;
-      try {
-        gpuTranscriber = await AudioTranscriber.createFromOptions(fileset, options);
-        await gpuTranscriber.prewarm();
-        transcriber = gpuTranscriber;
-      } catch {
-        gpuTranscriber?.close();
-        this.options.onStatus("GPU ASR unavailable · preparing CPU transcription");
-        const cpuTranscriber = await AudioTranscriber.createFromOptions(fileset, {
-          ...options,
-          baseOptions: { ...options.baseOptions, delegate: "CPU" }
-        });
-        try {
-          await cpuTranscriber.prewarm();
-        } catch (error) {
-          cpuTranscriber.close();
-          throw error;
-        }
-        transcriber = cpuTranscriber;
-      }
-    } else {
-      const cpuTranscriber = await AudioTranscriber.createFromOptions(fileset, {
-        ...options,
-        baseOptions: { ...options.baseOptions, delegate: "CPU" }
-      });
-      try {
-        await cpuTranscriber.prewarm();
-      } catch (error) {
-        cpuTranscriber.close();
-        throw error;
-      }
-      transcriber = cpuTranscriber;
-    }
-
-    if (!this.active) {
+      modelArchitecture: "OMNI"
+    });
+    try {
+      await transcriber.prewarm();
+    } catch (error) {
       transcriber.close();
-      return;
+      throw error;
     }
 
     this.transcriber = transcriber;
