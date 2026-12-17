@@ -554,6 +554,8 @@ function App() {
   const voiceActiveRef = useRef(false);
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const llmConfiguredRef = useRef(false);
+  const llmConfigReadyRef = useRef(false);
   const persistTimer = useRef<number | null>(null);
   const workspacePersistTimer = useRef<number | null>(null);
   const workspaceRef = useRef(workspace);
@@ -728,11 +730,17 @@ function App() {
       .then((response) => response.json())
       .then((data) => {
         if (cancelled) return;
-        setLlmConfigured(Boolean(data.llmConfigured));
+        llmConfiguredRef.current = Boolean(data.llmConfigured);
+        llmConfigReadyRef.current = true;
+        setLlmConfigured(llmConfiguredRef.current);
         setSttConfigured(Boolean(data.sttConfigured));
       })
       .catch(() => {
-        if (!cancelled) setLlmConfigured(false);
+        if (!cancelled) {
+          llmConfiguredRef.current = false;
+          llmConfigReadyRef.current = true;
+          setLlmConfigured(false);
+        }
       });
     return () => { cancelled = true; };
   }, []);
@@ -994,10 +1002,22 @@ function App() {
       history
     }));
 
+    if (!llmConfigReadyRef.current) {
+      try {
+        const configResponse = await fetch("/api/config", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        const config = await configResponse.json();
+        llmConfiguredRef.current = Boolean(config.llmConfigured);
+        setLlmConfigured(llmConfiguredRef.current);
+      } catch {
+        llmConfiguredRef.current = false;
+      }
+      llmConfigReadyRef.current = true;
+    }
+
     let completed = false;
     let spokenReply = "";
     try {
-      if (!llmConfigured) {
+      if (!llmConfiguredRef.current) {
         spokenReply = runLocalDemoAgent(prompt, api);
         history.push({ role: "assistant", content: spokenReply });
         updateCurrent((session) => ({
@@ -1055,12 +1075,18 @@ function App() {
             history.push({ role: "assistant", content: responseText });
             spokenReply = responseText;
           } else {
+            const emptyReply = "I didn't receive any text or canvas action from the configured model. Please try again.";
             updateCurrent((session) => ({
               ...session,
-              messages: session.messages.filter((message: DisplayMessage, index: number) =>
-                !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
-              )
+              messages: [
+                ...session.messages.filter((message: DisplayMessage, index: number) =>
+                  !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
+                ),
+                { role: "assistant", content: emptyReply }
+              ]
             }));
+            history.push({ role: "assistant", content: emptyReply });
+            spokenReply = emptyReply;
           }
           completed = true;
           break;
@@ -1212,14 +1238,17 @@ function App() {
         speechContextRef.current = audioContext;
         if (audioContext.state !== "running") void audioContext.resume().catch(() => undefined);
       } catch { /* Browser speech synthesis remains available as a fallback. */ }
+      await voice.start("browser", sttConfigured);
       void ensurePhonon().catch(() => {
         if (voiceActiveRef.current) setVoiceStatus("Phonon unavailable · browser voice fallback ready");
       });
-      await voice.start("browser", sttConfigured);
       setVoiceStatus(phononRef.current ? "Listening · Phonon voice ready" : "Listening · preparing Phonon voice");
     } catch (error) {
       voiceActiveRef.current = false;
       setVoiceActive(false);
+      const failedAudioContext = speechContextRef.current;
+      speechContextRef.current = null;
+      if (failedAudioContext && failedAudioContext.state !== "closed") void failedAudioContext.close();
       setSirMood("confused");
       setVoiceStatus("Microphone unavailable");
       setNotice(error instanceof Error ? error.message : "Could not start the microphone.");
@@ -1350,6 +1379,7 @@ function App() {
       ...workspace, id, title: drawing.title, activeDrawingId: id, updatedAt: now, board: liveBoard,
       drawings: [drawing, ...workspace.drawings.filter((item) => item.id !== id)]
     };
+    workspaceRef.current = nextWorkspace;
     setWorkspace(nextWorkspace);
     if (workspacePersistTimer.current !== null) window.clearTimeout(workspacePersistTimer.current);
     workspacePersistTimer.current = null;
