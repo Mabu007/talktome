@@ -66,6 +66,9 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.hostedEnabled = hostedEnabled;
     this.recognitionBlocked = false;
     this.restartDelay = 300;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Microphone access requires HTTPS and a browser that supports getUserMedia.");
+    }
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -75,8 +78,15 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       }
     });
 
-    this.context = new AudioContext();
-    if (this.context.state !== "running") await this.context.resume();
+    try {
+      this.context = new AudioContext();
+      if (this.context.state !== "running") await this.context.resume();
+    } catch (error) {
+      await this.stop();
+      throw new Error(error instanceof Error
+        ? "Could not initialise microphone audio: " + error.message
+        : "Could not initialise microphone audio.");
+    }
     const source = this.context.createMediaStreamSource(this.stream);
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = 512;
@@ -143,7 +153,8 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       recognition.start();
       this.options.onStatus("Listening · browser speech recognition");
     } catch (error) {
-      this.options.onError(error instanceof Error ? error.message : "Could not start speech recognition.");
+      await this.stop();
+      throw new Error(error instanceof Error ? error.message : "Could not start speech recognition.");
     }
   }
 
