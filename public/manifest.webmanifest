@@ -5,5 +5,13 @@
   "display": "standalone",
   "background_color": "#f7f7f5",
   "theme_color": "#f7f7f5",
-  "description": "An infinite visual learning workspace with Sir Vibe, MediaPipe voice and presence features."
+  "description": "An infinite visual learning workspace with Sir Vibe, MediaPipe voice and presence features.",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
 }
