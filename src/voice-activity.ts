@@ -19,3 +19,15 @@ export function getVoiceActivityThreshold(
 }
 
 export const VOICE_ACTIVITY_ONSET_MS = 180;
+
+/**
+ * Keep the stateful transcriber away from assistant playback. During playback,
+ * ASR may resume only after VAD has independently identified user speech.
+ */
+export function shouldProcessVoiceChunk(playbackActive: boolean, speechActive: boolean): boolean {
+  return !playbackActive || speechActive;
+}
+
+export function shouldAcceptVoiceTranscript(playbackActive: boolean, speechActive: boolean): boolean {
+  return !playbackActive || speechActive;
+}

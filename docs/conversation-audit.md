@@ -119,3 +119,14 @@ The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an a
 - Voice mode now has a Transcript control that opens or hides the existing conversation panel without stopping the microphone.
 - The chat panel can remain open while voice mode is active, so users can read the transcript and review prior turns while speaking.
 - The text composer now accepts messages in voice mode as well as chat mode; configured audio replies can still speak the answer.
+
+
+## Stage 7 implemented in this branch: interruption pre-roll
+
+- The MediaPipe microphone capture keeps only the latest 200 ms PCM chunk while assistant playback is active.
+- It does not feed speaker playback into the stateful transcription stream.
+- When VAD independently confirms user speech, the saved chunk is fed first, followed by live chunks, preserving the opening portion of the interruption.
+- ASR output is accepted during playback only while VAD has marked user speech as active.
+- Added pure unit tests for the playback/VAD chunk and transcript gates.
+
+This is a code-level mitigation. Opening-chunk capture, speaker echo rejection and transcript quality still require real microphone testing; the short pre-roll may contain some residual speaker audio in loudspeaker setups.
