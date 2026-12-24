@@ -302,7 +302,10 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
       } catch {
         detail = "The provider did not return an error body.";
       }
-      lastError = "Model " + (modelIndex + 1) + " returned " + upstream.status + ": " + detail;
+      lastError = (preferredModel
+        ? "Selected model " + model
+        : "Model " + (modelIndex + 1) + " (" + model + ")") +
+        " returned " + upstream.status + ": " + detail;
       continue;
     }
 
