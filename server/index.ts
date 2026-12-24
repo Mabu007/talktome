@@ -144,8 +144,32 @@ async function* readUpstreamEvents(response: Response): AsyncGenerator<Record<st
 }
 
 async function handleChat(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const requestStartedAt = Date.now();
+  let telemetryWritten = false;
+  let selectedModel: string | null = null;
+  let modelAttempts = 0;
+  let firstOutputMs: number | null = null;
+  let streamedTextChunks = 0;
+  let toolCallCount = 0;
+  const logTelemetry = (outcome: string, statusCode: number): void => {
+    if (telemetryWritten) return;
+    telemetryWritten = true;
+    console.info("[esirvibe.chat]", JSON.stringify({
+      event: "chat_request",
+      outcome,
+      statusCode,
+      model: selectedModel,
+      modelAttempts,
+      timeToFirstOutputMs: firstOutputMs,
+      durationMs: Date.now() - requestStartedAt,
+      streamedTextChunks,
+      toolCallCount
+    }));
+  };
+
   const apiKey = process.env.OPENROUTER_API_KEY || "";
   if (!apiKey) {
+    logTelemetry("missing_api_key", 503);
     sendJson(response, 503, {
       error: "OpenRouter is not configured. Add OPENROUTER_API_KEY to your server environment."
     });
@@ -153,6 +177,7 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
   }
   const models = getModelCandidates();
   if (!models.length) {
+    logTelemetry("missing_model", 503);
     sendJson(response, 503, {
       error: "No chat model is configured. Set Primary_Decision_Model, Secondary_Decision_Model, or LLM_Model in Vercel."
     });
@@ -166,6 +191,7 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
       workspaceContext?: unknown;
     };
   } catch (error) {
+    logTelemetry("invalid_request_body", 400);
     sendJson(response, 400, { error: error instanceof Error ? error.message : "Invalid request body." });
     return;
   }
@@ -174,6 +200,7 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
   try {
     messages = safeMessages(payload.messages);
   } catch (error) {
+    logTelemetry("invalid_messages", 400);
     sendJson(response, 400, { error: error instanceof Error ? error.message : "Invalid messages." });
     return;
   }
@@ -184,7 +211,10 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
 
   const controller = new AbortController();
   response.on("close", () => {
-    if (!response.writableEnded) controller.abort();
+    if (!response.writableEnded) {
+      controller.abort();
+      logTelemetry("client_aborted", 499);
+    }
   });
 
   const baseSystemPrompt = process.env.AGENT_SYSTEM_PROMPT ||
@@ -198,7 +228,12 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
   let lastError = "All configured models returned an empty response.";
 
   for (const [modelIndex, model] of models.entries()) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted) {
+      logTelemetry("client_aborted", 499);
+      return;
+    }
+    modelAttempts += 1;
+    selectedModel = model;
 
     let upstream: Response;
     const firstTokenController = new AbortController();
@@ -230,7 +265,10 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
       });
     } catch (error) {
       clearTimeout(firstTokenTimer);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        logTelemetry("client_aborted", 499);
+        return;
+      }
       lastError = error instanceof Error ? error.message : "The model request could not connect.";
       continue;
     }
@@ -259,6 +297,7 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
 
     const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
     let producedOutput = false;
+    let streamFailure: string | null = null;
     try {
       for await (const frame of readUpstreamEvents(upstream)) {
         if (controller.signal.aborted) return;
@@ -268,13 +307,18 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
 
         if (typeof delta.content === "string" && delta.content) {
           producedOutput = true;
+          if (firstOutputMs === null) firstOutputMs = Date.now() - requestStartedAt;
+          streamedTextChunks += 1;
           clearTimeout(firstTokenTimer);
           emitSse(response, { type: "delta", text: delta.content });
         }
 
         const calls = delta.tool_calls as Array<Record<string, unknown>> | undefined;
         if (calls) {
-          if (calls.length) clearTimeout(firstTokenTimer);
+          if (calls.length) {
+            clearTimeout(firstTokenTimer);
+            if (firstOutputMs === null) firstOutputMs = Date.now() - requestStartedAt;
+          }
           for (const call of calls) {
             const index = Number(call.index || 0);
             const existing = toolCalls.get(index) || { id: "", name: "", arguments: "" };
@@ -288,22 +332,36 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
       }
     } catch (error) {
       clearTimeout(firstTokenTimer);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        logTelemetry("client_aborted", 499);
+        return;
+      }
       lastError = error instanceof Error ? error.message : "The model stream failed.";
-      if (producedOutput) break;
+      if (producedOutput) {
+        streamFailure = "The model stream ended unexpectedly. Please try again.";
+        break;
+      }
       continue;
     } finally {
       clearTimeout(firstTokenTimer);
     }
 
     const completedCalls = Array.from(toolCalls.values()).filter((call) => call.id && call.name);
+    toolCallCount += completedCalls.length;
     if (completedCalls.length) {
       producedOutput = true;
+      if (firstOutputMs === null) firstOutputMs = Date.now() - requestStartedAt;
       emitSse(response, { type: "tool_calls", calls: completedCalls });
     }
 
     if (producedOutput) {
-      emitSse(response, { type: "done" });
+      if (streamFailure) {
+        emitSse(response, { type: "error", message: streamFailure });
+        logTelemetry("partial_stream_error", 502);
+      } else {
+        emitSse(response, { type: "done" });
+        logTelemetry("success", 200);
+      }
       response.end();
       return;
     }
@@ -311,11 +369,16 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
     lastError = "Model " + (modelIndex + 1) + " returned no text or canvas tool calls.";
   }
 
-  if (controller.signal.aborted) return;
+  if (controller.signal.aborted) {
+    logTelemetry("client_aborted", 499);
+    return;
+  }
   if (!headersSent) {
+    logTelemetry("upstream_error", 502);
     sendJson(response, 502, { error: lastError });
     return;
   }
+  logTelemetry("stream_error", 502);
   emitSse(response, { type: "error", message: lastError });
   response.end();
 }

@@ -3,7 +3,7 @@
 Audit target: `Mabu007/talktome` default branch at `1650b2383c1d7198605a3785e2b67a1452984e7b`.
 Audit scope: `src/workspace.tsx`, `src/voice-input.ts`, `src/tts/`, `server/index.ts`, `src/sir-vibes.tsx`, tests and current architecture documentation.
 
-This is a static code audit. The production Vercel deployment, real microphone, browser audio output and target-device performance were not executable from this repository review. Findings below distinguish code-confirmed behaviour from runtime measurements.
+This began as a static code audit. The branch has since been deployed to a Vercel preview and its build/test gate passed. The real microphone, browser audio output and target-device performance have not been exercised here; those findings remain runtime validation items.
 
 ## Executive assessment
 
@@ -33,14 +33,23 @@ The application has a working foundation for a conversational assistant: streame
 - Abort the active model turn and TTS playback when voice activity is detected during assistant playback.
 - Add pure VAD helper tests.
 
-## Remaining implementation stages
+## Implemented stages on `conversation-hardening/phase-1-barge-in`
 
-1. **Conversation state:** centralize turn IDs, abort controllers, queue policy and state transitions; prevent stale async turns from writing into the active chat.
-3. **Memory:** add authenticated user identity, conversation summaries and selective retrieval. Keep local persistence as an offline/cache layer, not the only durable store.
-4. **Production protection:** add durable rate limits, request budgets, abuse controls and authentication/guest policy to chat and transcription endpoints.
-5. **First-run and UX:** make a first text/voice conversation possible before downloading optional local models; make camera preparation opt-in.
-6. **Measurement:** add timings for transcript finalization, model TTFT, first audio, audio gaps, cancellation and memory use; benchmark the actual Celeron N4020 / 4 GB device.
-7. **Documentation cleanup:** align README, architecture and performance notes with the actual Phonon + Moonshine implementation; remove or explicitly archive obsolete Kokoro references.
+1. **Barge-in:** the mic/VAD stays live during assistant audio; browser and MediaPipe ASR ignore assistant playback; voice onset aborts model generation and scheduled audio.
+2. **Incremental speech:** LLM text is buffered into phrases and queued to Phonon while generation continues. One phrase is spoken at a time. The pinned TTS API accepts per-text streams, so this is phrase-level, not token-level TTS streaming.
+3. **First-run friction:** the first-use model-download modal is no longer blocking; local STT/TTS preparation is optional; camera assets remain lazy.
+4. **Local memory:** explicit remember/search/forget tools and profile controls; memory is browser-local, bounded and user-removable.
+5. **Build verification:** Vercel's build command runs unit tests, TypeScript checking and the production Vite bundle. The current preview passed 13 tests and reached READY.
+
+## Remaining before production release
+
+1. **Authentication and durable abuse controls:** protect `/api/chat` and `/api/transcribe` with a verified user/guest identity, distributed rate limits and request budgets. The current public endpoints are not yet protected by those controls.
+2. **Cloud memory:** add Firebase Authentication + Firestore only after identity providers and database rules are configured and verified. Current memory is device-local.
+3. **End-to-end observability:** add client timings for STT finalization, first audio, playback gaps and interruption latency. Server logs now capture model first-output time, request duration, model attempts and tool-call count without logging prompts.
+4. **Conversation UX:** test the default voice dock and chat panel on desktop/mobile; decide whether to make chat transcript persistently visible in voice mode.
+5. **Runtime device testing:** exercise microphone, speakers/headphones, interruptions and local models on the target Celeron N4020 / 4 GB machine. Preview build success does not prove real-time audio quality.
+6. **Documentation and dependency cleanup:** align architecture/performance docs with Phonon + Moonshine and decide whether the unused Kokoro adapter can be removed.
+7. **Bundle and dependency review:** review the existing large client chunks and the 12 npm audit findings before a public release.
 
 ## Acceptance criteria for Stage 1
 
@@ -95,3 +104,11 @@ The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an a
 - Memories are stored in browser local storage, included as bounded context and searchable on demand.
 - The profile includes a memory count, per-item removal and a clear-all action.
 - Storage is explicitly device-local; account authentication and cross-device synchronization are not implemented.
+
+
+## Stage 5 implemented in this branch: server timing telemetry
+
+- The chat API logs structured, prompt-free records for success, upstream error, partial stream failure and client abort.
+- Metrics include model ID, model attempts, time to first output, total duration, streamed text chunk count and tool-call count.
+- The logs do not include user prompts, message contents, memory content or provider credentials.
+- A stream that fails after partial output now sends an SSE error instead of incorrectly reporting a successful `done` event.
