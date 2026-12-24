@@ -9,6 +9,7 @@ import { PhraseBuffer } from "./phrase-buffer";
 import { SpeechPhraseQueue } from "./speech-queue";
 import { isCurrentTurn } from "./conversation-turn";
 import { shouldSpeakForPrompt } from "./chat-mode";
+import { normalizeModelId } from "./model-selection";
 import { consumeSseStream } from "./sse-client";
 import { clearMemories, forgetMemories, listMemories, rememberMemory, searchMemories, type SavedMemory } from "./memory";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
@@ -52,6 +53,7 @@ const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
 const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
 const AUDIO_REPLIES_KEY = "esirvibe.audio-replies.v1";
+const MODEL_SELECTION_KEY = "esirvibe.openrouter-model.v1";
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
 
@@ -60,6 +62,12 @@ function readBackgroundPreference(): BackgroundMode {
     const saved = localStorage.getItem(BACKGROUND_KEY);
     return saved === "grid" || saved === "blank" || saved === "dots" ? saved : "grid";
   } catch { return "grid"; }
+}
+
+function readModelPreference(): string {
+  try {
+    return normalizeModelId(localStorage.getItem(MODEL_SELECTION_KEY)) || "";
+  } catch { return ""; }
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
@@ -494,12 +502,13 @@ async function streamCompletion(
   history: LlmMessage[],
   signal: AbortSignal,
   onEvent: (event: Record<string, any>) => void,
-  workspaceContext: string
+  workspaceContext: string,
+  selectedModel: string
 ): Promise<void> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages: history, workspaceContext }),
+    body: JSON.stringify({ messages: history, workspaceContext, model: selectedModel || undefined }),
     signal
   });
   if (!response.ok) {
@@ -514,6 +523,10 @@ function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
   const [llmConfigured, setLlmConfigured] = useState(false);
   const [sttConfigured, setSttConfigured] = useState(false);
+  const [serverDefaultModel, setServerDefaultModel] = useState("");
+  const [selectedModel, setSelectedModel] = useState<string>(readModelPreference);
+  const [modelDraft, setModelDraft] = useState<string>(readModelPreference);
+  const [modelFeedback, setModelFeedback] = useState("");
   const [setupOpen, setSetupOpen] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupProgress, setSetupProgress] = useState(0);
@@ -675,6 +688,13 @@ function App() {
 
   useEffect(() => {
     try {
+      if (selectedModel) localStorage.setItem(MODEL_SELECTION_KEY, selectedModel);
+      else localStorage.removeItem(MODEL_SELECTION_KEY);
+    } catch { /* Model preference is optional when storage is disabled. */ }
+  }, [selectedModel]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(BACKGROUND_KEY, backgroundMode);
     } catch {
       // Background preference is optional when storage is disabled.
@@ -762,6 +782,7 @@ function App() {
         llmConfiguredRef.current = Boolean(data.llmConfigured);
         llmConfigReadyRef.current = true;
         setLlmConfigured(llmConfiguredRef.current);
+        setServerDefaultModel(typeof data.model === "string" ? data.model : "");
         setSttConfigured(Boolean(data.sttConfigured));
       })
       .catch(() => {
@@ -1225,7 +1246,7 @@ function App() {
             calls = message.calls as ToolCall[];
           }
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
-        }, workspaceContext);
+        }, workspaceContext, selectedModel);
 
         if (controller.signal.aborted) return;
         if (!calls.length) {
@@ -1321,7 +1342,7 @@ function App() {
             });
           }
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
-        }, workspaceContext);
+        }, workspaceContext, selectedModel);
         if (responseText) {
           // The streamed deltas already updated the visible assistant message.
           history.push({ role: "assistant", content: responseText });
@@ -1412,6 +1433,25 @@ function App() {
   async function submitPrompt(event?: React.FormEvent) {
     event?.preventDefault();
     await processPrompt(draft, false);
+  }
+
+  function saveModelSelection() {
+    const normalized = normalizeModelId(modelDraft);
+    if (modelDraft.trim() && !normalized) {
+      setModelFeedback("Enter a model ID like provider/model-name, or paste an OpenRouter model-page URL.");
+      return;
+    }
+    setSelectedModel(normalized || "");
+    setModelDraft(normalized || "");
+    setModelFeedback(normalized
+      ? "Model saved for this browser. New chat requests will use it first."
+      : "Using the server-configured default model.");
+  }
+
+  function useServerDefaultModel() {
+    setSelectedModel("");
+    setModelDraft("");
+    setModelFeedback("Using the server-configured default model.");
   }
 
   function startNewChat() {
@@ -1955,8 +1995,28 @@ function App() {
                   <div className="settings-content profile-settings">
                     <div className="settings-card">
                       <div className="setting-section-title">AI CONFIGURATION</div>
-                      <p className="privacy-description">The language model, provider and API credentials are configured on the server. The browser does not select a model or receive API keys.</p>
+                      <p className="privacy-description">Choose a model directly from OpenRouter without changing Vercel settings. Paste its model ID or model-page URL.</p>
                       <div className="setting-row"><span>Chat service</span><strong>{llmConfigured ? "Ready" : "Not configured"}</strong></div>
+                      <label className="setting-label" htmlFor="openrouter-model-id">OpenRouter model ID or URL</label>
+                      <input
+                        id="openrouter-model-id"
+                        className="model-search"
+                        type="text"
+                        value={modelDraft}
+                        onChange={(event) => { setModelDraft(event.target.value); setModelFeedback(""); }}
+                        placeholder="z-ai/glm-5.3:free"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <div className="model-picker-actions">
+                        <button type="button" className="test-model-connection" onClick={saveModelSelection}>Use model</button>
+                        <button type="button" className="model-picker-reset" onClick={useServerDefaultModel}>Server default</button>
+                      </div>
+                      <p className="model-footnote">
+                        Active: <strong>{selectedModel || serverDefaultModel || (llmConfigured ? "Server default" : "Not configured")}</strong>.
+                        This choice is saved in this browser. Your OpenRouter API key stays on the server.
+                      </p>
+                      {modelFeedback && <p className="model-test-status" role="status">{modelFeedback}</p>}
                       <div className="setting-row"><span>Voice output</span><strong>Phonon 31M · local</strong></div>
                     </div>
                     <div className="settings-card">
