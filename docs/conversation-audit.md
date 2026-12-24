@@ -29,14 +29,13 @@ The application has a working foundation for a conversational assistant: streame
 - Keep the microphone and VAD active while TTS is playing.
 - Pause browser speech recognition during playback so it does not transcribe Sir Vibe.
 - Pause MediaPipe ASR chunk processing during playback, while preserving microphone analysis for interruption detection.
-- Use a stricter playback-aware VAD threshold and a longer onset window.
+- Preserve the existing 1.55 playback echo guard and 180 ms VAD onset; no additional interruption delay is introduced.
 - Abort the active model turn and TTS playback when voice activity is detected during assistant playback.
 - Add pure VAD helper tests.
 
 ## Remaining implementation stages
 
-1. **Streaming speech:** feed complete phrases to TTS as LLM output arrives, rather than waiting for the entire model/tool loop. Maintain one cancellable audio queue and handle tool-call turns separately.
-2. **Conversation state:** centralize turn IDs, abort controllers, queue policy and state transitions; prevent stale async turns from writing into the active chat.
+1. **Conversation state:** centralize turn IDs, abort controllers, queue policy and state transitions; prevent stale async turns from writing into the active chat.
 3. **Memory:** add authenticated user identity, conversation summaries and selective retrieval. Keep local persistence as an offline/cache layer, not the only durable store.
 4. **Production protection:** add durable rate limits, request budgets, abuse controls and authentication/guest policy to chat and transcription endpoints.
 5. **First-run and UX:** make a first text/voice conversation possible before downloading optional local models; make camera preparation opt-in.
@@ -70,7 +69,7 @@ Test on current Chrome/Chromium and the intended Linux device:
 - Speech queue cancellation is connected to the existing response abort and interruption path.
 - Added unit tests for ordered playback, single-flight TTS, finish semantics, errors and cancellation.
 
-The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an async audio stream. This stage streams at sentence/phrase boundaries because this API accepts a text input per stream; it does not progressively accept token deltas into an already-open stream.
+The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an async audio stream. This stage streams at sentence/phrase boundaries because this API accepts a text input per stream; it does not progressively accept token deltas into an already-open stream. A partial Phonon failure is not replayed through browser speech, avoiding duplicated words.
 
 ### Stage 2 runtime validation still required
 

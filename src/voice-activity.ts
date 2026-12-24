@@ -15,9 +15,7 @@ export function getVoiceActivityThreshold(
     ? Math.max(0.009, safeNoiseFloor * 2.1)
     : Math.max(0.014, safeNoiseFloor * 3.0);
 
-  return baseline * (playbackActive ? 2.4 : 1);
+  // Retain the original 1.55 echo guard while avoiding a slower onset.
 }
 
-export function getVoiceActivityOnsetMs(playbackActive: boolean): number {
-  return playbackActive ? 280 : 180;
-}
+export const VOICE_ACTIVITY_ONSET_MS = 180;

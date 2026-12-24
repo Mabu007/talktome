@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getVoiceActivityOnsetMs, getVoiceActivityThreshold } from "../src/voice-activity";
+import { getVoiceActivityThreshold, VOICE_ACTIVITY_ONSET_MS } from "../src/voice-activity";
 
-test("playback uses a stricter voice activity threshold to reduce speaker echo", () => {
+test("playback preserves the original echo guard without raising the normal threshold", () => {
   const normal = getVoiceActivityThreshold(0.006, false, false);
   const duringPlayback = getVoiceActivityThreshold(0.006, false, true);
 
   assert.ok(duringPlayback > normal);
-  assert.equal(duringPlayback, normal * 2.4);
+  assert.equal(duringPlayback, normal * 1.55);
 });
 
 test("speech-active threshold remains lower than the idle threshold", () => {
@@ -17,9 +17,9 @@ test("speech-active threshold remains lower than the idle threshold", () => {
   assert.ok(active < idle);
 });
 
-test("playback requires a slightly longer onset to reject short echo spikes", () => {
-  assert.equal(getVoiceActivityOnsetMs(false), 180);
-  assert.equal(getVoiceActivityOnsetMs(true), 280);
+test("playback does not add extra onset delay to voice interruption", () => {
+  // The VAD onset remains 180 ms for normal and playback modes.
+  assert.equal(VOICE_ACTIVITY_ONSET_MS, 180);
 });
 
 test("invalid noise floor is handled safely", () => {

@@ -1054,21 +1054,36 @@ function App() {
     signal: AbortSignal,
     onPlaybackStart: () => void
   ): Promise<void> {
+    let phononPlaybackStarted = false;
+    const markPlaybackStart = () => {
+      if (phononPlaybackStarted) return;
+      phononPlaybackStarted = true;
+      onPlaybackStart();
+    };
+
     try {
       const engine = await ensurePhonon();
       if (signal.aborted) return;
-      await playPhononReply(engine, text, signal, onPlaybackStart);
+      await playPhononReply(engine, text, signal, markPlaybackStart);
+      if (phononPlaybackStarted || signal.aborted) return;
+      // If the model returned no audio frames, use the browser fallback.
+      setVoiceStatus("Phonon returned no audio · using browser voice");
     } catch (error) {
       if (signal.aborted) return;
+      // A partial Phonon stream must not be replayed from the beginning.
+      if (phononPlaybackStarted) throw error;
       const audioContext = speechContextRef.current;
       speechContextRef.current = null;
       if (audioContext && audioContext.state !== "closed") void audioContext.close();
       setVoiceStatus("Phonon unavailable · using browser voice");
+    }
+
+    if (!signal.aborted) {
       try {
-        await speakWithBrowserFallback(text, signal, onPlaybackStart);
+        await speakWithBrowserFallback(text, signal, markPlaybackStart);
       } catch (fallbackError) {
         throw new Error(fallbackError instanceof Error ? fallbackError.message
-          : error instanceof Error ? error.message : "Speech output failed.");
+          : "Speech output failed.");
       }
     }
   }
@@ -1288,18 +1303,13 @@ function App() {
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
         }, workspaceContext);
         if (responseText) {
+          // The streamed deltas already updated the visible assistant message.
           history.push({ role: "assistant", content: responseText });
           spokenReply = responseText;
-          updateCurrent((session) => {
-            const next = [...session.messages];
-            const last = next[next.length - 1];
-            if (last?.role === "assistant" && last.content === "…") next[next.length - 1] = { role: "assistant", content: responseText };
-            else next.push({ role: "assistant", content: responseText });
-            return { ...session, messages: next, updatedAt: Date.now() };
-          });
         }
       }
       updateCurrent((session) => ({ ...session, history, updatedAt: Date.now() }));
+      setNotice("");
 
       // Flush the final partial phrase, then wait for queued audio to finish.
       // Each earlier phrase has already been sent to Phonon while the LLM streamed.
@@ -1315,7 +1325,6 @@ function App() {
         }
       }
 
-      setNotice("");
       if (spokenReply.trim()) setSirMood("happy");
     } catch (error) {
       if (!controller.signal.aborted) {

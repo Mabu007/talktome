@@ -1,6 +1,6 @@
 import type { AudioTranscriber as MediaPipeAudioTranscriber } from "@mediapipe/tasks-audio";
 import type { SpeechToTextProvider, VoiceActivityDetector } from "./providers";
-import { getVoiceActivityOnsetMs, getVoiceActivityThreshold } from "./voice-activity";
+import { getVoiceActivityThreshold, VOICE_ACTIVITY_ONSET_MS } from "./voice-activity";
 
 type SpeechResultEvent = {
   resultIndex: number;
@@ -546,7 +546,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     }
     const rms = Math.sqrt(energy / this.timeData.length);
     const threshold = getVoiceActivityThreshold(this.noiseFloor, this.speechActive, this.playbackActive);
-    const onsetMs = getVoiceActivityOnsetMs(this.playbackActive);
+    const onsetMs = VOICE_ACTIVITY_ONSET_MS;
     const now = performance.now();
 
     if (rms > threshold) {
