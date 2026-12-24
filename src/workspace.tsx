@@ -8,6 +8,8 @@ import { VoiceInputController } from "./voice-input";
 import { PhraseBuffer } from "./phrase-buffer";
 import { SpeechPhraseQueue } from "./speech-queue";
 import { isCurrentTurn } from "./conversation-turn";
+import { shouldSpeakForPrompt } from "./chat-mode";
+import { consumeSseStream } from "./sse-client";
 import { clearMemories, forgetMemories, listMemories, rememberMemory, searchMemories, type SavedMemory } from "./memory";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
@@ -502,29 +504,10 @@ async function streamCompletion(
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
-    throw new Error(detail.error || "The assistant request failed.");
+    throw new Error(detail.error || `The assistant request failed (HTTP ${response.status}).`);
   }
   if (!response.body) throw new Error("Streaming is not supported by this browser.");
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop() || "";
-    for (const chunk of chunks) {
-      const line = chunk.split("\n").find((item) => item.startsWith("data:"));
-      if (!line) continue;
-      try {
-        onEvent(JSON.parse(line.slice(5).trim()));
-      } catch {
-        // Ignore an incomplete event.
-      }
-    }
-  }
+  await consumeSseStream(response.body, onEvent);
 }
 
 function App() {
@@ -540,12 +523,12 @@ function App() {
     try { return listMemories(localStorage); } catch { return []; }
   });
   const [audioRepliesEnabled, setAudioRepliesEnabled] = useState(() => {
-    try { return localStorage.getItem(AUDIO_REPLIES_KEY) !== "off"; } catch { return true; }
+    try { return localStorage.getItem(AUDIO_REPLIES_KEY) === "on"; } catch { return false; }
   });
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
-  const [panel, setPanel] = useState<"assistant" | null>(null);
+  const [panel, setPanel] = useState<"assistant" | null>("assistant");
   const [draft, setDraft] = useState("");
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("voice");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("chat");
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>(readBackgroundPreference);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -1102,7 +1085,13 @@ function App() {
     let toolCallsExecuted = 0;
     let turnFailed = false;
     const api = apiRef.current;
-    const shouldSpeak = fromVoice ? voiceActiveRef.current : audioRepliesEnabled;
+    // Text chat is strictly text-only. It must never initialise or wait for TTS.
+    const shouldSpeak = shouldSpeakForPrompt(
+      workspaceMode,
+      fromVoice,
+      voiceActiveRef.current,
+      audioRepliesEnabled
+    );
     if (shouldSpeak) {
       try {
         const audioContext = speechContextRef.current || new AudioContext({ sampleRate: 24000 });
@@ -1161,10 +1150,10 @@ function App() {
 
     try {
       if (!llmConfiguredRef.current) {
-        spokenReply = api
-          ? runLocalDemoAgent(prompt, api)
-          : "I’m ready to help. The whiteboard is still connecting, but we can start with the conversation. What would you like to work on?";
-        history.push({ role: "assistant", content: spokenReply });
+        const isVisualRequest = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain visually|solve visually|plot)\b/i.test(prompt);
+        if (api && isVisualRequest) {
+          spokenReply = runLocalDemoAgent(prompt, api);
+          history.push({ role: "assistant", content: spokenReply });
         updateCurrent((session) => ({
           ...session,
           messages: [
@@ -1174,20 +1163,24 @@ function App() {
           history,
           updatedAt: Date.now()
         }));
-        setNotice("Local demo mode · no API keys required");
-        completed = true;
-
-        if (shouldSpeak && spokenReply.trim()) {
-          try {
-            await speakVoiceReply(spokenReply);
-          } catch (error) {
-            setVoiceStatus("Speech playback unavailable");
-            setNotice(error instanceof Error ? error.message : "Speech output failed.");
+          setNotice("Local whiteboard demo · connect an AI model for open-ended chat");
+          completed = true;
+          if (shouldSpeak && spokenReply.trim()) {
+            try {
+              await speakVoiceReply(spokenReply);
+            } catch (error) {
+              setVoiceStatus("Speech playback unavailable");
+              setNotice(error instanceof Error ? error.message : "Speech output failed.");
+            }
+          } else {
+            setSirMood("happy");
           }
-        } else {
-          setSirMood("happy");
+          return;
         }
-        return;
+
+        throw new Error(
+          "AI chat is not configured on this deployment. Add OPENROUTER_API_KEY and a model variable (Primary_Decision_Model or LLM_Model) to this Vercel environment, then redeploy."
+        );
       }
 
       if (shouldSpeak) {
@@ -1963,12 +1956,12 @@ function App() {
                     <div className="settings-card">
                       <div className="setting-section-title">AI CONFIGURATION</div>
                       <p className="privacy-description">The language model, provider and API credentials are configured on the server. The browser does not select a model or receive API keys.</p>
-                      <div className="setting-row"><span>Chat service</span><strong>{llmConfigured ? "Ready" : "Local demo"}</strong></div>
+                      <div className="setting-row"><span>Chat service</span><strong>{llmConfigured ? "Ready" : "Not configured"}</strong></div>
                       <div className="setting-row"><span>Voice output</span><strong>Phonon 31M · local</strong></div>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">WORKSPACE</div>
-                      <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
+                      <div className="setting-row"><span>Default interaction</span><strong>Chat</strong></div>
                       <div className="setting-row"><span>Background</span><strong>{backgroundMode[0].toUpperCase() + backgroundMode.slice(1)}</strong></div>
                       <div className="setting-row"><span>Autosave</span><strong>After you pause · this browser</strong></div>
                     </div>

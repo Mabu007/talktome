@@ -146,3 +146,22 @@ This is a code-level mitigation. Opening-chunk capture, speaker echo rejection a
 - Voice input emits `[esirvibe.voice]` events for VAD-detected barge-in and speech-to-transcript finalization time.
 - Events contain no prompt, transcript, saved memory, user identifier or credential.
 - Together with Stage 5 server timing logs, this provides a first diagnostic baseline. It is console telemetry, not yet a durable analytics pipeline.
+
+
+## Stage 10 implemented: restore a normal text-chat path
+
+The reported browser console showed Phonon initialising during a text submission. Two causes were confirmed in code and Preview configuration:
+- Text turns inherited `audioRepliesEnabled`, which defaulted to on. Text chat therefore created an AudioContext and entered the TTS queue.
+- The Preview environment returned `llmConfigured: false`. It did not have `OPENROUTER_API_KEY` or a configured model variable, so the application returned a canned local-demo response instead of contacting an LLM.
+
+Additional client defect:
+- `streamCompletion()` wrapped both JSON parsing and the application callback in one `try/catch`. Errors deliberately thrown by the chat handler for server-sent `error` events were swallowed as though they were malformed JSON.
+
+Fixes in this stage:
+- Chat is now the first-run/default mode and opens the transcript panel.
+- Text mode cannot initialise TTS, regardless of the saved audio preference. Audio replies default to off.
+- Local demo responses are retained only for explicit visual-board requests. Ordinary text messages receive a clear configuration error when the deployment lacks an LLM.
+- SSE parsing is extracted and now propagates server errors and rejects a stream that closes without a terminal `done` event.
+- Settings now report `Not configured` instead of incorrectly presenting missing AI configuration as a usable local chat service.
+
+Preview still requires a Preview-scoped OpenRouter key and model variable before actual AI replies can work. Production secrets were not copied or exposed.
