@@ -1170,7 +1170,7 @@ function App() {
     };
 
     try {
-      if (!llmConfiguredRef.current) {
+      if (!llmConfiguredRef.current && !selectedModel) {
         const isVisualRequest = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain visually|solve visually|plot)\b/i.test(prompt);
         if (api && isVisualRequest) {
           spokenReply = runLocalDemoAgent(prompt, api);
