@@ -1096,6 +1096,11 @@ function App() {
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
     const prompt = rawPrompt.trim();
     if (!prompt || busyRef.current) return;
+    const turnStartedAt = performance.now();
+    let timeToFirstTextMs: number | null = null;
+    let timeToFirstAudioMs: number | null = null;
+    let toolCallsExecuted = 0;
+    let turnFailed = false;
     const api = apiRef.current;
     const shouldSpeak = fromVoice ? voiceActiveRef.current : audioRepliesEnabled;
     if (shouldSpeak) {
@@ -1194,6 +1199,7 @@ function App() {
           playQueuedSpeechPhrase(phrase, speechSignal, () => {
             if (!speechPlaybackStarted) {
               speechPlaybackStarted = true;
+              timeToFirstAudioMs = Math.round(performance.now() - turnStartedAt);
               voiceControllerRef.current?.setPlaybackActive(true);
             }
           })
@@ -1207,6 +1213,7 @@ function App() {
         let calls: ToolCall[] = [];
         await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
+            if (timeToFirstTextMs === null) timeToFirstTextMs = Math.round(performance.now() - turnStartedAt);
             const previousText = responseText;
             responseText += message.text;
             queueSpeechDelta(message.text);
@@ -1262,6 +1269,7 @@ function App() {
         });
 
         for (const call of calls) {
+          toolCallsExecuted += 1;
           setNotice("Working on the whiteboard: " + call.name.replaceAll("_", " ") + "…");
           let result: unknown;
           try {
@@ -1347,6 +1355,7 @@ function App() {
       if (spokenReply.trim()) setSirMood("happy");
     } catch (error) {
       if (!controller.signal.aborted) {
+        turnFailed = true;
         const message = error instanceof Error ? error.message : "Something went wrong.";
         setNotice(message);
         setSirMood("confused");
@@ -1362,6 +1371,15 @@ function App() {
         }));
       }
     } finally {
+      console.info("[esirvibe.turn]", JSON.stringify({
+        outcome: controller.signal.aborted ? "aborted" : turnFailed ? "error" : "finished",
+        durationMs: Math.round(performance.now() - turnStartedAt),
+        timeToFirstTextMs,
+        timeToFirstAudioMs,
+        audioReplyRequested: shouldSpeak,
+        voiceInput: fromVoice,
+        toolCallsExecuted
+      }));
       speechQueue?.cancel();
 
       // A stopped request may finish after the user has already started a new

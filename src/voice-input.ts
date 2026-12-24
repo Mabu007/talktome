@@ -71,6 +71,8 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   private muted = false;
   private speechActive = false;
   private playbackActive = false;
+  private speechStartedAt = 0;
+  private playbackStartedAt = 0;
   private aboveThresholdAt = 0;
   private belowThresholdAt = 0;
   private noiseFloor = 0.006;
@@ -493,6 +495,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.playbackActive = active;
 
     if (active) {
+      this.playbackStartedAt = performance.now();
       this.playbackPreRollChunk = null;
       window.clearTimeout(this.restartTimer);
       window.clearTimeout(this.finalTimer);
@@ -511,6 +514,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       return;
     }
 
+    this.playbackStartedAt = 0;
     // If the user interrupted while playback was active, feed the saved
     // opening microphone chunk before the next normal chunk.
     this.flushPlaybackPreRoll();
@@ -562,7 +566,17 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     this.pendingTranscript = "";
     this.options.onInterim("");
     if (text && this.active && !this.muted &&
-        shouldAcceptVoiceTranscript(this.playbackActive, this.speechActive)) this.options.onTranscript(text);
+        shouldAcceptVoiceTranscript(this.playbackActive, this.speechActive)) {
+      console.info("[esirvibe.voice]", JSON.stringify({
+        event: "transcript_finalized",
+        mode: this.mode,
+        speechToTranscriptMs: this.speechStartedAt > 0
+          ? Math.round(performance.now() - this.speechStartedAt)
+          : null
+      }));
+      this.speechStartedAt = 0;
+      this.options.onTranscript(text);
+    }
   }
 
   private sampleVad(): void {
@@ -594,6 +608,15 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
 
   private beginSpeech(): void {
     this.speechActive = true;
+    this.speechStartedAt = performance.now();
+    if (this.playbackActive) {
+      console.info("[esirvibe.voice]", JSON.stringify({
+        event: "barge_in_detected",
+        playbackToVADMs: this.playbackStartedAt > 0
+          ? Math.round(this.speechStartedAt - this.playbackStartedAt)
+          : null
+      }));
+    }
     this.options.onActivity(true);
     if (this.mode === "hosted" && this.hostedEnabled) this.beginRecording();
   }

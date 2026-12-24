@@ -138,3 +138,11 @@ This is a code-level mitigation. Opening-chunk capture, speaker echo rejection a
 - Speech cleanup similarly checks ownership before resetting playback, preventing an older response from changing a newer response's audio state.
 - Stop and Stop Voice explicitly reset the playback flag after cancelling the active speech.
 - Added unit tests for current-turn ownership.
+
+
+## Stage 9 implemented in this branch: client-side conversation timing
+
+- The browser emits prompt-free `[esirvibe.turn]` events with total duration, first text, first audio, voice/text source, outcome and tool-call count.
+- Voice input emits `[esirvibe.voice]` events for VAD-detected barge-in and speech-to-transcript finalization time.
+- Events contain no prompt, transcript, saved memory, user identifier or credential.
+- Together with Stage 5 server timing logs, this provides a first diagnostic baseline. It is console telemetry, not yet a durable analytics pipeline.
