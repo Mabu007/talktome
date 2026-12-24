@@ -1101,6 +1101,11 @@ function App() {
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
     const prompt = rawPrompt.trim();
     if (!prompt || busyRef.current) return;
+    if (modelDraft.trim() && !normalizeModelId(modelDraft)) {
+      setNotice("Your OpenRouter model entry is incomplete or invalid. Correct it in Workspace Profile before sending this message.");
+      setProfileOpen(true);
+      return;
+    }
     const turnStartedAt = performance.now();
     let timeToFirstTextMs: number | null = null;
     let timeToFirstAudioMs: number | null = null;
