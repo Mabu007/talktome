@@ -410,7 +410,7 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
 
 function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
   const query = prompt.toLowerCase();
-  const wantsVisual = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain|solve|maths|mathematics|algebra|quadratic|calculus|geometry|differentiate|integrate|plot)\b/.test(query) || /[-+]?\d*\.?\d*x\s*[+-]?\s*\d+\s*=/.test(query);
+  const wantsVisual = /\b(draw|diagram|flowchart|mind map|concept map|visuali[sz]e|plot|graph|illustrate)\b|explain visually|solve visually/.test(query) || /[-+]?\d*\.?\d*x\s*[+-]?\s*\d+\s*=/.test(query);
 
   if (!wantsVisual) {
     return "I'm here. The whiteboard and Sir Vibe are running in local demo mode, so you can explore the workspace without connecting an AI provider. Try asking me to draw a flowchart, explain a concept visually, or map out an idea. Your board and conversations save in this browser.";
@@ -1186,7 +1186,7 @@ function App() {
 
     try {
       if (!llmConfiguredRef.current && !selectedModel) {
-        const isVisualRequest = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain visually|solve visually|plot)\b/i.test(prompt);
+        const isVisualRequest = /\b(draw|diagram|flowchart|mind map|concept map|visuali[sz]e|plot|graph|illustrate)\b|explain visually|solve visually|show me (?:a|an|the) (?:diagram|chart|graph|map)\b/i.test(prompt);
         if (api && isVisualRequest) {
           spokenReply = runLocalDemoAgent(prompt, api);
           history.push({ role: "assistant", content: spokenReply });
