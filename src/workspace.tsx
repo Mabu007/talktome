@@ -1387,7 +1387,6 @@ function App() {
 
   async function submitPrompt(event?: React.FormEvent) {
     event?.preventDefault();
-    if (workspaceMode !== "chat") return;
     await processPrompt(draft, false);
   }
 
@@ -2051,12 +2050,19 @@ function App() {
                 <strong>{voiceActive ? voiceStatus : "Voice mode"}</strong>
                 <small>{voiceInterim || (voiceActive ? "Speak naturally · interrupt whenever" : "Tap the microphone to start talking")}</small>
               </span>
+              <button
+                type="button"
+                className="voice-stop"
+                onClick={() => setPanel((current) => current === "assistant" ? null : "assistant")}
+                aria-expanded={panel === "assistant"}
+                aria-controls="sir-vibe-conversation"
+              >{panel === "assistant" ? "Hide transcript" : "Transcript"}</button>
               {busy && <button type="button" className="voice-stop" onClick={stopGeneration}>Stop response</button>}
             </div>
           )}
 
-          {panel === "assistant" && workspaceMode === "chat" && (
-            <aside className="side-panel floating-chat-card" style={{ left: chatPosition.x, top: chatPosition.y }}>
+          {panel === "assistant" && (
+            <aside id="sir-vibe-conversation" className="side-panel floating-chat-card" style={{ left: chatPosition.x, top: chatPosition.y }}>
               <div className="side-panel-header chat-card-drag-handle"
                 onPointerDown={startChatDrag} onPointerMove={moveChatDrag}
                 onPointerUp={endChatDrag} onPointerCancel={endChatDrag}>

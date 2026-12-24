@@ -112,3 +112,10 @@ The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an a
 - Metrics include model ID, model attempts, time to first output, total duration, streamed text chunk count and tool-call count.
 - The logs do not include user prompts, message contents, memory content or provider credentials.
 - A stream that fails after partial output now sends an SSE error instead of incorrectly reporting a successful `done` event.
+
+
+## Stage 6 implemented in this branch: voice transcript access
+
+- Voice mode now has a Transcript control that opens or hides the existing conversation panel without stopping the microphone.
+- The chat panel can remain open while voice mode is active, so users can read the transcript and review prior turns while speaking.
+- The text composer now accepts messages in voice mode as well as chat mode; configured audio replies can still speak the answer.
