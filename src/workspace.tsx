@@ -10,6 +10,7 @@ import { SpeechPhraseQueue } from "./speech-queue";
 import { isCurrentTurn } from "./conversation-turn";
 import { shouldSpeakForPrompt } from "./chat-mode";
 import { normalizeModelId } from "./model-selection";
+import { upsertStreamingAssistantMessage } from "./stream-message";
 import { consumeSseStream } from "./sse-client";
 import { clearMemories, forgetMemories, listMemories, rememberMemory, searchMemories, type SavedMemory } from "./memory";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
@@ -25,7 +26,7 @@ type CanvasApi = {
   setActiveTool?: (tool: { type: string; locked?: boolean }) => void;
 };
 
-type DisplayMessage = { role: "user" | "assistant"; content: string };
+type DisplayMessage = { id?: string; role: "user" | "assistant"; content: string };
 type LlmMessage = {
   role: "user" | "assistant" | "tool";
   content: string | null;
@@ -1133,10 +1134,11 @@ function App() {
       ...workspace.history,
       { role: "user", content: prompt }
     ];
+    const assistantMessageId = crypto.randomUUID();
     updateCurrent((session) => ({
       ...session,
       updatedAt: Date.now(),
-      messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
+      messages: [...session.messages, { role: "user", content: prompt }, { id: assistantMessageId, role: "assistant", content: "…" }],
       history
     }));
 
@@ -1154,6 +1156,7 @@ function App() {
 
     let completed = false;
     let spokenReply = "";
+    let visibleAssistantText = "";
     let speechController: AbortController | null = null;
     let speechQueue: SpeechPhraseQueue | null = null;
     let phraseBuffer: PhraseBuffer | null = null;
@@ -1228,19 +1231,14 @@ function App() {
         await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
             if (timeToFirstTextMs === null) timeToFirstTextMs = Math.round(performance.now() - turnStartedAt);
-            const previousText = responseText;
             responseText += message.text;
+            visibleAssistantText += message.text;
             queueSpeechDelta(message.text);
-            updateCurrent((session) => {
-              const next = [...session.messages];
-              const last = next[next.length - 1];
-              if (last?.role === "assistant" && (last.content === "…" || last.content === previousText)) {
-                next[next.length - 1] = { role: "assistant", content: responseText };
-              } else {
-                next.push({ role: "assistant", content: responseText });
-              }
-              return { ...session, messages: next };
-            });
+            const renderedText = visibleAssistantText;
+            updateCurrent((session) => ({
+              ...session,
+              messages: upsertStreamingAssistantMessage(session.messages, assistantMessageId, renderedText)
+            }));
           }
           if (message.type === "tool_calls" && Array.isArray(message.calls)) {
             calls = message.calls as ToolCall[];
@@ -1257,12 +1255,7 @@ function App() {
             const emptyReply = "I didn't receive any text or canvas action from the configured model. Please try again.";
             updateCurrent((session) => ({
               ...session,
-              messages: [
-                ...session.messages.filter((message: DisplayMessage, index: number) =>
-                  !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
-                ),
-                { role: "assistant", content: emptyReply }
-              ]
+              messages: upsertStreamingAssistantMessage(session.messages, assistantMessageId, emptyReply)
             }));
             history.push({ role: "assistant", content: emptyReply });
             spokenReply = emptyReply;
@@ -1327,19 +1320,14 @@ function App() {
         await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
             responseText += message.text;
+            visibleAssistantText += message.text;
             queueSpeechDelta(message.text);
-            updateCurrent((session) => {
-              const next = [...session.messages];
-              const last = next[next.length - 1];
-              if (last?.role === "assistant" && (last.content === "…" || last.content === responseText.slice(0, -message.text.length))) {
-                next[next.length - 1] = { role: "assistant", content: responseText };
-              } else if (last?.role === "assistant") {
-                next[next.length - 1] = { role: "assistant", content: last.content + message.text };
-              } else {
-                next.push({ role: "assistant", content: responseText });
-              }
-              return { ...session, messages: next, updatedAt: Date.now() };
-            });
+            const renderedText = visibleAssistantText;
+            updateCurrent((session) => ({
+              ...session,
+              messages: upsertStreamingAssistantMessage(session.messages, assistantMessageId, renderedText),
+              updatedAt: Date.now()
+            }));
           }
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
         }, workspaceContext, selectedModel);
@@ -1373,16 +1361,18 @@ function App() {
         const message = error instanceof Error ? error.message : "Something went wrong.";
         setNotice(message);
         setSirMood("confused");
-        updateCurrent((session) => ({
-          ...session,
-          messages: [
-            ...session.messages.filter((item, index) =>
-              !(index === session.messages.length - 1 && item.role === "assistant" && item.content === "…")
-            ),
-            { role: "assistant", content: "I ran into a problem: " + message }
-          ],
-          updatedAt: Date.now()
-        }));
+        updateCurrent((session) => {
+          const targetIndex = session.messages.findIndex((item) => item.id === assistantMessageId);
+          const next = [...session.messages];
+          if (targetIndex < 0) {
+            next.push({ role: "assistant", content: "I ran into a problem: " + message });
+          } else if (next[targetIndex].content === "…") {
+            next[targetIndex] = { ...next[targetIndex], content: "I ran into a problem: " + message };
+          } else {
+            next.push({ role: "assistant", content: "I ran into a problem: " + message });
+          }
+          return { ...session, messages: next, updatedAt: Date.now() };
+        });
       }
     } finally {
       console.info("[esirvibe.turn]", JSON.stringify({
@@ -1444,7 +1434,7 @@ function App() {
     setSelectedModel(normalized || "");
     setModelDraft(normalized || "");
     setModelFeedback(normalized
-      ? "Model saved for this browser. New chat requests will use it first."
+      ? "Model saved for this browser. New requests will use only this model."
       : "Using the server-configured default model.");
   }
 
@@ -2003,7 +1993,18 @@ function App() {
                         className="model-search"
                         type="text"
                         value={modelDraft}
-                        onChange={(event) => { setModelDraft(event.target.value); setModelFeedback(""); }}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          const normalized = normalizeModelId(value);
+                          setModelDraft(value);
+                          // Apply a complete pasted model ID or OpenRouter URL immediately.
+                          // An incomplete/invalid edit clears the prior selection rather than
+                          // quietly continuing to send the old model.
+                          setSelectedModel(normalized || "");
+                          setModelFeedback(normalized
+                            ? "Selected for new requests. The server will use this model only."
+                            : value.trim() ? "Finish entering a valid OpenRouter model ID or URL." : "Using the server default until a model is selected.");
+                        }}
                         placeholder="z-ai/glm-5.3:free"
                         autoComplete="off"
                         spellCheck={false}
