@@ -60,3 +60,22 @@ Test on current Chrome/Chromium and the intended Linux device:
 - Verify no assistant-voice transcripts enter chat history.
 - Measure speech onset-to-audio-stop time and verify the first words of an interruption are captured.
 - Test model failure, TTS failure, permission denial, mute, Stop and rapid voice on/off sequences.
+
+
+## Stage 2 implemented in this branch: incremental spoken replies
+
+- Added a serial phrase queue so the TTS engine receives speakable phrases as the LLM streams them, rather than waiting for the complete answer/tool loop.
+- Kept one TTS request active at a time; phrase order is preserved and requests do not overlap on the same local model.
+- Reused the existing Phonon audio scheduler; browser speech remains the fallback per phrase.
+- Speech queue cancellation is connected to the existing response abort and interruption path.
+- Added unit tests for ordered playback, single-flight TTS, finish semantics, errors and cancellation.
+
+The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an async audio stream. This stage streams at sentence/phrase boundaries because this API accepts a text input per stream; it does not progressively accept token deltas into an already-open stream.
+
+### Stage 2 runtime validation still required
+
+- Confirm first audio starts before the model finishes a multi-sentence response.
+- Confirm no sentence reordering or overlap during long responses.
+- Interrupt during phrase generation, during audio playback and between phrases.
+- Verify browser speech fallback does not double-speak a phrase after a partial Phonon failure.
+- Verify voice input resumes after the final phrase and after cancellation.

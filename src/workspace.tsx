@@ -5,6 +5,8 @@ import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw"
 import "@excalidraw/excalidraw/index.css";
 import "./workspace.css";
 import { VoiceInputController } from "./voice-input";
+import { PhraseBuffer } from "./phrase-buffer";
+import { SpeechPhraseQueue } from "./speech-queue";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
 import type { PhononTTS as PhononTtsEngine } from "phonon-tts";
@@ -902,7 +904,12 @@ function App() {
     }
   }
 
-  async function playPhononReply(engine: PhononTtsEngine, text: string, signal: AbortSignal): Promise<void> {
+  async function playPhononReply(
+    engine: PhononTtsEngine,
+    text: string,
+    signal: AbortSignal,
+    onPlaybackStart?: () => void
+  ): Promise<void> {
     const audioContext = speechContextRef.current || new AudioContext({ sampleRate: engine.sampleRate });
     speechContextRef.current = audioContext;
     if (audioContext.state !== "running") await audioContext.resume();
@@ -911,6 +918,7 @@ function App() {
     let scheduledUntil = audioContext.currentTime + 0.025;
     let playingSources = 0;
     let streamEnded = false;
+    let playbackStarted = false;
     let finishPlayback: () => void = () => undefined;
     const playbackDone = new Promise<void>((resolve) => { finishPlayback = resolve; });
     const checkPlaybackDone = () => {
@@ -923,6 +931,10 @@ function App() {
     try {
       for await (const pcm of speech) {
         if (signal.aborted) break;
+        if (!playbackStarted) {
+          playbackStarted = true;
+          onPlaybackStart?.();
+        }
         const buffer = audioContext.createBuffer(1, pcm.length, engine.sampleRate);
         buffer.getChannelData(0).set(pcm);
         const source = audioContext.createBufferSource();
@@ -948,7 +960,11 @@ function App() {
     await speech.done;
   }
 
-  async function speakWithBrowserFallback(text: string, signal: AbortSignal): Promise<void> {
+  async function speakWithBrowserFallback(
+    text: string,
+    signal: AbortSignal,
+    onPlaybackStart?: () => void
+  ): Promise<void> {
     const synthesis = window.speechSynthesis;
     if (!synthesis) throw new Error("Phonon could not start and browser speech synthesis is unavailable.");
     synthesis.cancel();
@@ -968,7 +984,10 @@ function App() {
         utterance.rate = 1;
         utterance.pitch = 1;
         if (preferredVoice) utterance.voice = preferredVoice;
-        utterance.onstart = () => setSirMood("speaking");
+        utterance.onstart = () => {
+          onPlaybackStart?.();
+          setSirMood("speaking");
+        };
         utterance.onend = finish;
         utterance.onerror = (event) => {
           signal.removeEventListener("abort", abort);
@@ -1021,6 +1040,31 @@ function App() {
     }
   }
 
+
+  async function playQueuedSpeechPhrase(
+    text: string,
+    signal: AbortSignal,
+    onPlaybackStart: () => void
+  ): Promise<void> {
+    try {
+      const engine = await ensurePhonon();
+      if (signal.aborted) return;
+      await playPhononReply(engine, text, signal, onPlaybackStart);
+    } catch (error) {
+      if (signal.aborted) return;
+      const audioContext = speechContextRef.current;
+      speechContextRef.current = null;
+      if (audioContext && audioContext.state !== "closed") void audioContext.close();
+      setVoiceStatus("Phonon unavailable · using browser voice");
+      try {
+        await speakWithBrowserFallback(text, signal, onPlaybackStart);
+      } catch (fallbackError) {
+        throw new Error(fallbackError instanceof Error ? fallbackError.message
+          : error instanceof Error ? error.message : "Speech output failed.");
+      }
+    }
+  }
+
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
     const prompt = rawPrompt.trim();
     if (!prompt || busyRef.current) return;
@@ -1067,6 +1111,21 @@ function App() {
 
     let completed = false;
     let spokenReply = "";
+    let speechController: AbortController | null = null;
+    let speechQueue: SpeechPhraseQueue | null = null;
+    let phraseBuffer: PhraseBuffer | null = null;
+    let speechPlaybackStarted = false;
+
+    const enqueueSpeakablePhrases = (phrases: string[]) => {
+      if (!speechQueue) return;
+      for (const phrase of phrases) {
+        for (const chunk of splitSpeechText(phrase)) speechQueue.enqueue(chunk);
+      }
+    };
+    const queueSpeechDelta = (delta: string) => {
+      if (phraseBuffer) enqueueSpeakablePhrases(phraseBuffer.push(delta));
+    };
+
     try {
       if (!llmConfiguredRef.current) {
         spokenReply = api
@@ -1098,6 +1157,23 @@ function App() {
         return;
       }
 
+      if (shouldSpeak) {
+        speechController = new AbortController();
+        speechAbortRef.current?.abort();
+        speechAbortRef.current = speechController;
+        const speechSignal = speechController.signal;
+        speechQueue = new SpeechPhraseQueue((phrase) =>
+          playQueuedSpeechPhrase(phrase, speechSignal, () => {
+            if (!speechPlaybackStarted) {
+              speechPlaybackStarted = true;
+              voiceControllerRef.current?.setPlaybackActive(true);
+            }
+          })
+        );
+        // Shorter phrase boundaries let speech begin before the full answer arrives.
+        phraseBuffer = new PhraseBuffer(18, 140);
+      }
+
       for (let round = 0; round < 5; round += 1) {
         let responseText = "";
         let calls: ToolCall[] = [];
@@ -1105,6 +1181,7 @@ function App() {
           if (message.type === "delta" && typeof message.text === "string") {
             const previousText = responseText;
             responseText += message.text;
+            queueSpeechDelta(message.text);
             updateCurrent((session) => {
               const next = [...session.messages];
               const last = next[next.length - 1];
@@ -1140,6 +1217,7 @@ function App() {
             }));
             history.push({ role: "assistant", content: emptyReply });
             spokenReply = emptyReply;
+            queueSpeechDelta(emptyReply);
           }
           completed = true;
           break;
@@ -1183,7 +1261,22 @@ function App() {
         history.push({ role: "user", content: "Continue from the tool results and briefly report what changed." });
         let responseText = "";
         await streamCompletion(history, controller.signal, (message) => {
-          if (message.type === "delta" && typeof message.text === "string") responseText += message.text;
+          if (message.type === "delta" && typeof message.text === "string") {
+            responseText += message.text;
+            queueSpeechDelta(message.text);
+            updateCurrent((session) => {
+              const next = [...session.messages];
+              const last = next[next.length - 1];
+              if (last?.role === "assistant" && (last.content === "…" || last.content === responseText.slice(0, -message.text.length))) {
+                next[next.length - 1] = { role: "assistant", content: responseText };
+              } else if (last?.role === "assistant") {
+                next[next.length - 1] = { role: "assistant", content: last.content + message.text };
+              } else {
+                next.push({ role: "assistant", content: responseText });
+              }
+              return { ...session, messages: next, updatedAt: Date.now() };
+            });
+          }
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
         }, workspaceContext);
         if (responseText) {
@@ -1199,19 +1292,23 @@ function App() {
         }
       }
       updateCurrent((session) => ({ ...session, history, updatedAt: Date.now() }));
-      setNotice("");
 
-      if (shouldSpeak && spokenReply.trim()) {
+      // Flush the final partial phrase, then wait for queued audio to finish.
+      // Each earlier phrase has already been sent to Phonon while the LLM streamed.
+      if (phraseBuffer && speechQueue) {
+        enqueueSpeakablePhrases(phraseBuffer.flush());
         try {
-          await speakVoiceReply(spokenReply);
+          await speechQueue.finish();
         } catch (error) {
-          setVoiceStatus("Speech playback unavailable");
-          setNotice(error instanceof Error ? error.message : "Speech output failed.");
-          setSirMood("confused");
+          if (!speechController?.signal.aborted) {
+            setVoiceStatus("Speech playback unavailable");
+            setNotice(error instanceof Error ? error.message : "Speech output failed.");
+          }
         }
-      } else if (spokenReply.trim()) {
-        setSirMood("happy");
       }
+
+      setNotice("");
+      if (spokenReply.trim()) setSirMood("happy");
     } catch (error) {
       if (!controller.signal.aborted) {
         const message = error instanceof Error ? error.message : "Something went wrong.";
@@ -1229,6 +1326,13 @@ function App() {
         }));
       }
     } finally {
+      speechQueue?.cancel();
+      if (speechController && !speechController.signal.aborted) speechController.abort();
+      if (speechPlaybackStarted) {
+        voiceControllerRef.current?.setPlaybackActive(false);
+        if (voiceActiveRef.current) setVoiceStatus("Listening · speak naturally");
+      }
+      if (speechController && speechAbortRef.current === speechController) speechAbortRef.current = null;
       setBusy(false);
       busyRef.current = false;
       abortRef.current = null;
