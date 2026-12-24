@@ -699,6 +699,14 @@ function App() {
       onTranscript: (text) => voicePromptRef.current(text),
       onInterim: setVoiceInterim,
       onActivity: (active) => {
+        if (active && voiceActiveRef.current && voiceControllerRef.current?.isPlaybackActive) {
+          // Barge-in: stop both the current model turn and its audio immediately.
+          speechAbortRef.current?.abort();
+          abortRef.current?.abort();
+          setVoiceStatus("You interrupted Sir Vibe · listening");
+          setSirMood("listening");
+          return;
+        }
         if (active) setVoiceStatus("Listening…");
         else setVoiceStatus("Listening for your next message");
         if (voiceActiveRef.current && !busyRef.current) setSirMood(active ? "listening" : "idle");
@@ -981,16 +989,19 @@ function App() {
     speechAbortRef.current?.abort();
     speechAbortRef.current = controller;
     const microphoneWasActive = voiceActiveRef.current;
-    if (microphoneWasActive) voice?.setMuted(true);
-    voice?.setPlaybackActive(true);
     window.speechSynthesis?.cancel();
 
     try {
       const engine = await ensurePhonon();
       if (controller.signal.aborted) return;
+      // Only suppress ASR once audio is actually about to play. The microphone
+      // remains live for VAD so a user can interrupt the spoken response.
+      voice?.setPlaybackActive(true);
       await playPhononReply(engine, text, controller.signal);
     } catch (error) {
       if (controller.signal.aborted) return;
+      // Keep browser ASR paused during the fallback voice as well.
+      voice?.setPlaybackActive(true);
       const audioContext = speechContextRef.current;
       speechContextRef.current = null;
       if (audioContext && audioContext.state !== "closed") void audioContext.close();
@@ -1005,7 +1016,6 @@ function App() {
       if (speechAbortRef.current === controller) speechAbortRef.current = null;
       voice?.setPlaybackActive(false);
       if (microphoneWasActive && voiceActiveRef.current && !controller.signal.aborted) {
-        voice?.setMuted(false);
         setVoiceStatus("Listening · speak naturally");
       }
     }
