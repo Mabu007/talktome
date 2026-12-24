@@ -37,11 +37,15 @@ export function normalizeModelId(input: unknown): string | null {
   return MODEL_ID_PATTERN.test(candidate) ? candidate : null;
 }
 
-/** Put a browser-selected model first, then retain configured models as fallbacks. */
+/**
+ * A user-selected model is authoritative: never silently fall through to an
+ * older server default. The server defaults are used only when no override is
+ * selected in the browser.
+ */
 export function buildModelCandidates(
   configuredModels: readonly string[],
   preferredModel?: string | null
 ): string[] {
-  const candidates = preferredModel ? [preferredModel, ...configuredModels] : [...configuredModels];
-  return Array.from(new Set(candidates.map((model) => model.trim()).filter(Boolean)));
+  if (preferredModel) return [preferredModel.trim()];
+  return Array.from(new Set(configuredModels.map((model) => model.trim()).filter(Boolean)));
 }
