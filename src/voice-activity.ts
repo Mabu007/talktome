@@ -2,7 +2,7 @@
  * Playback-aware voice activity thresholds.
  *
  * The microphone remains active while the assistant speaks so the user can
- * interrupt. Increase the onset threshold during playback to reduce false
+ * interrupt. Raise the amplitude threshold during playback to reduce false
  * barge-ins caused by speaker echo.
  */
 export function getVoiceActivityThreshold(

@@ -47,7 +47,6 @@ type ToolCall = { id: string; name: string; arguments: string };
 const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
 const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
-const SIRVIBE_SETUP_KEY = "esirvibe.sirvibe.setup.v1";
 const AUDIO_REPLIES_KEY = "esirvibe.audio-replies.v1";
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
@@ -530,12 +529,10 @@ function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
   const [llmConfigured, setLlmConfigured] = useState(false);
   const [sttConfigured, setSttConfigured] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(() => {
-    try { return localStorage.getItem(SIRVIBE_SETUP_KEY) !== "complete"; } catch { return true; }
-  });
+  const [setupOpen, setSetupOpen] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupProgress, setSetupProgress] = useState(0);
-  const [setupMessage, setSetupMessage] = useState("Prepare the on-device voice models.");
+  const [setupMessage, setSetupMessage] = useState("Prepare the optional on-device voice models.");
   const [setupError, setSetupError] = useState("");
   const [audioRepliesEnabled, setAudioRepliesEnabled] = useState(() => {
     try { return localStorage.getItem(AUDIO_REPLIES_KEY) !== "off"; } catch { return true; }
@@ -1415,28 +1412,21 @@ function App() {
       const voice = voiceControllerRef.current;
       if (!voice) throw new Error("Voice services are still starting. Close this window and try again.");
       await voice.prepare((progress) => {
-        setSetupProgress(Math.round(progress * 0.55));
+        setSetupProgress(Math.round(progress * 0.6));
         setSetupMessage(progress >= 100 ? "Speech recognition downloaded" : "Downloading Moonshine speech model · " + progress + "%");
       });
 
       setSetupMessage("Preparing Sir Vibe’s voice…");
       await ensurePhonon((progress, cached) => {
-        setSetupProgress(55 + Math.round(progress * 0.35));
+        setSetupProgress(60 + Math.round(progress * 0.4));
         setSetupMessage(cached ? "Voice model is already cached" : "Downloading voice model · " + progress + "%");
       });
 
-      setSetupMessage("Preparing visual presence model…");
-      const { CameraPresenceProvider: Provider } = await import("./camera");
-      await Provider.prepareAssets((progress) => {
-        setSetupProgress(90 + Math.round(progress * 0.1));
-        setSetupMessage(progress >= 100 ? "Visual presence model downloaded" : "Downloading presence model · " + progress + "%");
-      });
 
-      try { localStorage.setItem(SIRVIBE_SETUP_KEY, "complete"); } catch { /* Setup can still be used in this session. */ }
       setSetupProgress(100);
-      setSetupMessage("Sir Vibe is ready.");
+      setSetupMessage("Local voice models are ready.");
       setSetupOpen(false);
-      setNotice("Sir Vibe is ready. Your local voice models are prepared.");
+      setNotice("Local voice models are ready. Camera detection loads only when you turn the camera on.");
     } catch (error) {
       setSetupError(error instanceof Error ? error.message : "Setup could not finish. Please try again.");
     } finally {
@@ -1931,7 +1921,7 @@ function App() {
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">LOCAL MODELS</div>
-                      <p className="privacy-description">Prepare or refresh the speech, voice and visual-presence models stored in this browser.</p>
+                      <p className="privacy-description">Prepare or refresh speech recognition and voice models. The face detector loads only when you turn the camera on.</p>
                       <button type="button" className="setup-again-button" onClick={() => { setProfileOpen(false); setSetupOpen(true); setSetupError(""); }}>
                         <Icon name="download"/> Prepare local models
                       </button>
@@ -2204,10 +2194,10 @@ function App() {
               <span className="sirvibe-setup-mark">e</span>
               <span>eSir<span>Vibe</span></span>
             </div>
-            <div className="sirvibe-setup-kicker">FIRST-TIME SETUP</div>
-            <h2 id="sirvibe-setup-title">Set up Sir Vibe</h2>
+            <div className="sirvibe-setup-kicker">OPTIONAL VOICE SETUP</div>
+            <h2 id="sirvibe-setup-title">Prepare local voice</h2>
             <p className="sirvibe-setup-description">
-              Prepare the local voice and presence models once. They are stored in this browser so Sir Vibe can listen and speak without repeatedly downloading them.
+              You can start chatting without downloading anything here. Prepare speech recognition and Sir Vibe’s voice now to cache them on this device. Camera detection stays off until you enable the camera.
             </p>
             <div className="sirvibe-setup-steps">
               <div className="sirvibe-setup-step">
@@ -2220,11 +2210,6 @@ function App() {
                 <span><strong>Sir Vibe’s voice</strong><small>Phonon 31M · downloaded and played locally</small></span>
                 <i/>
               </div>
-              <div className="sirvibe-setup-step">
-                <span className="setup-step-icon"><Icon name="camera"/></span>
-                <span><strong>Visual presence</strong><small>MediaPipe face detection · optional camera use</small></span>
-                <i/>
-              </div>
             </div>
             {setupBusy && (
               <div className="sirvibe-setup-progress" aria-live="polite">
@@ -2234,14 +2219,14 @@ function App() {
             )}
             {setupError && <p className="sirvibe-setup-error" role="alert">{setupError}</p>}
             <button type="button" className="sirvibe-setup-start" onClick={() => void prepareSirVibe()} disabled={setupBusy}>
-              {setupBusy ? "Preparing Sir Vibe…" : setupError ? "Retry setup" : "Download & prepare Sir Vibe"}
+              {setupBusy ? "Preparing voice models…" : setupError ? "Retry setup" : "Download voice models"}
               {!setupBusy && <Icon name="arrow"/>}
             </button>
             <button type="button" className="sirvibe-setup-later" onClick={() => setSetupOpen(false)} disabled={setupBusy}>
               Not now
             </button>
             <p className="sirvibe-setup-footnote">
-              No microphone or camera permission is requested here. AI chat still connects to your configured online model; only voice and presence models run locally.
+              No microphone or camera permission is requested here. The speech and voice models run locally; the camera detector is downloaded only when you enable camera presence.
             </p>
           </section>
         </div>

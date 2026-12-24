@@ -78,3 +78,11 @@ The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an a
 - Interrupt during phrase generation, during audio playback and between phrases.
 - Verify browser speech fallback does not double-speak a phrase after a partial Phonon failure.
 - Verify voice input resumes after the final phrase and after cancellation.
+
+
+## Stage 3 implemented in this branch: first-run friction
+
+- First launch no longer opens a blocking setup dialog; text chat can start immediately.
+- Optional model preparation remains accessible from Workspace Profile → Local Models.
+- The preparation dialog now downloads speech recognition and Phonon voice only.
+- Camera presence assets remain lazy and load only when the user turns on camera presence.
