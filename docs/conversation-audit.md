@@ -130,3 +130,11 @@ The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an a
 - Added pure unit tests for the playback/VAD chunk and transcript gates.
 
 This is a code-level mitigation. Opening-chunk capture, speaker echo rejection and transcript quality still require real microphone testing; the short pre-roll may contain some residual speaker audio in loudspeaker setups.
+
+
+## Stage 8 implemented in this branch: stale-turn ownership
+
+- Turn finalizers now compare their AbortController with the active controller before clearing shared busy/abort state or dequeuing the next voice prompt.
+- Speech cleanup similarly checks ownership before resetting playback, preventing an older response from changing a newer response's audio state.
+- Stop and Stop Voice explicitly reset the playback flag after cancelling the active speech.
+- Added unit tests for current-turn ownership.

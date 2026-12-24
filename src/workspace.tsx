@@ -7,6 +7,7 @@ import "./workspace.css";
 import { VoiceInputController } from "./voice-input";
 import { PhraseBuffer } from "./phrase-buffer";
 import { SpeechPhraseQueue } from "./speech-queue";
+import { isCurrentTurn } from "./conversation-turn";
 import { clearMemories, forgetMemories, listMemories, rememberMemory, searchMemories, type SavedMemory } from "./memory";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
@@ -1362,25 +1363,37 @@ function App() {
       }
     } finally {
       speechQueue?.cancel();
-      if (speechController && !speechController.signal.aborted) speechController.abort();
-      if (speechPlaybackStarted) {
-        voiceControllerRef.current?.setPlaybackActive(false);
-        if (voiceActiveRef.current) setVoiceStatus("Listening · speak naturally");
+
+      // A stopped request may finish after the user has already started a new
+      // turn. Only the owner of the current speech controller may reset audio.
+      const ownsSpeechTurn = speechController !== null &&
+        isCurrentTurn(speechAbortRef.current, speechController);
+      if (speechController && ownsSpeechTurn) {
+        if (!speechController.signal.aborted) speechController.abort();
+        speechAbortRef.current = null;
+        if (speechPlaybackStarted) {
+          voiceControllerRef.current?.setPlaybackActive(false);
+          if (voiceActiveRef.current) setVoiceStatus("Listening · speak naturally");
+        }
       }
-      if (speechController && speechAbortRef.current === speechController) speechAbortRef.current = null;
-      setBusy(false);
-      busyRef.current = false;
-      abortRef.current = null;
-      setSirMood((current) =>
-        current === "thinking" || current === "speaking"
-          ? (voiceActiveRef.current ? "listening" : "idle")
-          : current
-      );
-      const nextVoicePrompt = voiceQueueRef.current.shift();
-      if (nextVoicePrompt && voiceActiveRef.current) {
-        window.setTimeout(() => {
-          if (voiceActiveRef.current && !busyRef.current) void processPrompt(nextVoicePrompt, true);
-        }, 0);
+
+      // stopGeneration releases the UI immediately. A later finalizer from that
+      // old request must not clear the next request's busy/abort state.
+      if (isCurrentTurn(abortRef.current, controller)) {
+        setBusy(false);
+        busyRef.current = false;
+        abortRef.current = null;
+        setSirMood((current) =>
+          current === "thinking" || current === "speaking"
+            ? (voiceActiveRef.current ? "listening" : "idle")
+            : current
+        );
+        const nextVoicePrompt = voiceQueueRef.current.shift();
+        if (nextVoicePrompt && voiceActiveRef.current) {
+          window.setTimeout(() => {
+            if (voiceActiveRef.current && !busyRef.current) void processPrompt(nextVoicePrompt, true);
+          }, 0);
+        }
       }
     }
   }
@@ -1502,6 +1515,7 @@ function App() {
     const speechContext = speechContextRef.current;
     speechContextRef.current = null;
     if (speechContext && speechContext.state !== "closed") void speechContext.close();
+    voiceControllerRef.current?.setPlaybackActive(false);
     await voiceControllerRef.current?.stop();
     setSirMouthLevel(0);
     setSirMood("idle");
@@ -1538,6 +1552,7 @@ function App() {
     const speechContext = speechContextRef.current;
     speechContextRef.current = null;
     if (speechContext && speechContext.state !== "closed") void speechContext.close();
+    voiceControllerRef.current?.setPlaybackActive(false);
     voiceQueueRef.current = [];
     if (voiceActiveRef.current) voiceControllerRef.current?.setMuted(false);
     updateCurrent((session) => {
