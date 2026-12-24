@@ -3,17 +3,18 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { getToolDefinitions } from "./tools.js";
+import { buildModelCandidates, normalizeModelId } from "../src/model-selection.js";
 
 const port = Number(process.env.PORT || 8787);
 const distDirectory = resolve(process.cwd(), "dist");
 const maxJsonBytes = 1024 * 1024;
 const maxAudioBytes = 22 * 1024 * 1024;
-function getModelCandidates(): string[] {
-  return Array.from(new Set([
-    process.env.Primary_Decision_Model,
-    process.env.Secondary_Decision_Model,
-    process.env.LLM_Model
-  ].map((value) => value?.trim()).filter((value): value is string => Boolean(value))));
+function getModelCandidates(preferredModel?: string | null): string[] {
+  return buildModelCandidates([
+    process.env.Primary_Decision_Model || "",
+    process.env.Secondary_Decision_Model || "",
+    process.env.LLM_Model || ""
+  ], preferredModel);
 }
 const llmBaseUrl = (process.env.LLM_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
 
@@ -175,24 +176,44 @@ async function handleChat(request: IncomingMessage, response: ServerResponse): P
     });
     return;
   }
-  const models = getModelCandidates();
-  if (!models.length) {
-    logTelemetry("missing_model", 503);
-    sendJson(response, 503, {
-      error: "No chat model is configured. Set Primary_Decision_Model, Secondary_Decision_Model, or LLM_Model in Vercel."
-    });
-    return;
-  }
-
-  let payload: { messages?: unknown; workspaceContext?: unknown };
+  let payload: { messages?: unknown; workspaceContext?: unknown; model?: unknown };
   try {
     payload = JSON.parse((await readBody(request, maxJsonBytes)).toString("utf8")) as {
       messages?: unknown;
       workspaceContext?: unknown;
+      model?: unknown;
     };
   } catch (error) {
     logTelemetry("invalid_request_body", 400);
     sendJson(response, 400, { error: error instanceof Error ? error.message : "Invalid request body." });
+    return;
+  }
+
+  let preferredModel: string | null = null;
+  if (payload.model !== undefined) {
+    if (typeof payload.model !== "string") {
+      logTelemetry("invalid_model", 400);
+      sendJson(response, 400, { error: "model must be an OpenRouter model ID or model-page URL." });
+      return;
+    }
+    if (payload.model.trim()) {
+      preferredModel = normalizeModelId(payload.model);
+      if (!preferredModel) {
+        logTelemetry("invalid_model", 400);
+        sendJson(response, 400, {
+          error: "Invalid model. Paste an OpenRouter model ID such as provider/model-name, or its openrouter.ai model-page URL."
+        });
+        return;
+      }
+    }
+  }
+
+  const models = getModelCandidates(preferredModel);
+  if (!models.length) {
+    logTelemetry("missing_model", 503);
+    sendJson(response, 503, {
+      error: "No chat model is configured. Select an OpenRouter model in Workspace Profile or set a server model variable."
+    });
     return;
   }
 
@@ -488,6 +509,7 @@ export function handleRequest(request: IncomingMessage, response: ServerResponse
   if (request.method === "GET" && url.pathname === "/api/config") {
     sendJson(response, 200, {
       llmConfigured: Boolean(process.env.OPENROUTER_API_KEY && getModelCandidates().length),
+      model: getModelCandidates()[0] || "",
       sttConfigured: Boolean(process.env.STT_BASE_URL && process.env.STT_API_KEY && process.env.STT_MODEL)
     });
     return;
