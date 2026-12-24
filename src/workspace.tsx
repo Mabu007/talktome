@@ -2015,7 +2015,10 @@ function App() {
                       </div>
                       <p className="model-footnote">
                         Active: <strong>{selectedModel || serverDefaultModel || (llmConfigured ? "Server default" : "Not configured")}</strong>.
-                        This choice is saved in this browser. Your OpenRouter API key stays on the server.
+                        {selectedModel
+                          ? " This browser selection is exclusive; eSirVibe will not silently switch to an older Vercel model if it fails."
+                          : " Server defaults and their configured fallbacks are active."}
+                        Your OpenRouter API key stays on the server.
                       </p>
                       {modelFeedback && <p className="model-test-status" role="status">{modelFeedback}</p>}
                       <div className="setting-row"><span>Voice output</span><strong>Phonon 31M · local</strong></div>
