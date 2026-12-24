@@ -11,6 +11,7 @@ import { isCurrentTurn } from "./conversation-turn";
 import { shouldSpeakForPrompt } from "./chat-mode";
 import { normalizeModelId } from "./model-selection";
 import { upsertStreamingAssistantMessage } from "./stream-message";
+import { buildLessonSkeletons } from "./lesson-board.js";
 import { consumeSseStream } from "./sse-client";
 import { clearMemories, forgetMemories, listMemories, rememberMemory, searchMemories, type SavedMemory } from "./memory";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
@@ -260,6 +261,12 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
   };
 
   switch (call.name) {
+    case "board_draw_lesson": {
+      const lesson = buildLessonSkeletons(args);
+      if ("error" in lesson) return { error: lesson.error };
+      const result = appendSkeletons(lesson.elements);
+      return { ...result, layout: lesson.layout, sectionCount: lesson.sectionCount };
+    }
     case "board_create_text": {
       const text = String(args.text || "").slice(0, 2000);
       if (!text) return { error: "Text is required." };
@@ -382,7 +389,7 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
     case "board_get_summary":
       return {
         count: current.length,
-        elements: current.slice(0, 80).map((element: any) => ({
+        elements: current.slice(-80).map((element: any) => ({
           id: element.id,
           type: element.type,
           x: Math.round(element.x || 0),
@@ -633,7 +640,7 @@ function App() {
     activeChatTitle: workspace.chats.find((chat) => chat.id === workspace.activeChatId)?.title || "New chat",
     elementCount: workspace.board.elements.length,
     recentConversation: workspace.messages.slice(-8).map((message) => ({ role: message.role, excerpt: message.content.slice(0, 280) })),
-    visibleBoardContent: workspace.board.elements.slice(0, 80).map((element: any) => ({
+    visibleBoardContent: workspace.board.elements.slice(-80).map((element: any) => ({
       type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
       text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
     })),
@@ -1282,7 +1289,7 @@ function App() {
 
         for (const call of calls) {
           toolCallsExecuted += 1;
-          setNotice("Working on the whiteboard: " + call.name.replaceAll("_", " ") + "…");
+          setNotice(call.name.startsWith("board_") ? "Working on the whiteboard…" : "Using " + call.name.replaceAll("_", " ") + "…");
           let result: unknown;
           try {
             const args = parseToolArguments(call.arguments);
