@@ -704,6 +704,14 @@ function App() {
         if (active && voiceActiveRef.current && voiceControllerRef.current?.isPlaybackActive) {
           // Barge-in: stop both the current model turn and its audio immediately.
           speechAbortRef.current?.abort();
+          // Aborting the model stops future TTS chunks; closing the playback
+          // context also stops audio buffers that have already been scheduled.
+          const interruptedAudio = speechContextRef.current;
+          speechContextRef.current = null;
+          if (interruptedAudio && interruptedAudio.state !== "closed") {
+            void interruptedAudio.close().catch(() => undefined);
+          }
+          window.speechSynthesis?.cancel();
           abortRef.current?.abort();
           setVoiceStatus("You interrupted Sir Vibe · listening");
           setSirMood("listening");

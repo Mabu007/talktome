@@ -52,14 +52,28 @@ test("a failed phrase stops later playback and is reported by finish", async () 
   assert.deepEqual(spoken, ["First."]);
 });
 
-test("cancel discards phrases that have not started", async () => {
+test("cancel discards phrases waiting behind the active phrase", async () => {
   const spoken: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  let announceFirstStarted: (() => void) | undefined;
+  const firstStarted = new Promise<void>((resolve) => { announceFirstStarted = resolve; });
+
   const queue = new SpeechPhraseQueue(async (phrase) => {
     spoken.push(phrase);
+    if (phrase === "First.") {
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+        announceFirstStarted?.();
+      });
+    }
   });
 
-  queue.enqueue("Will not be queued after cancellation.");
+  queue.enqueue("First.");
+  queue.enqueue("Second.");
+  await firstStarted;
   queue.cancel();
+  releaseFirst?.();
   await queue.finish();
-  assert.deepEqual(spoken, ["Will not be queued after cancellation."]);
+
+  assert.deepEqual(spoken, ["First."]);
 });
