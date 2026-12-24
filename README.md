@@ -23,7 +23,7 @@ To enable it later, set these server-side variables:
     OPENROUTER_API_KEY=
     Primary_Decision_Model=provider/model-id\n    LLM_Model=provider/model-id\n    OPENROUTER_MODEL=provider/model-id
 
-Never prefix the key with `VITE_` or expose it in browser code. In Workspace Profile, you can override the default model for this browser by pasting an OpenRouter model ID (for example, `provider/model-name`) or its model-page URL. The selected model is sent to the server with chat requests and is tried before the server-configured fallback models. This choice is saved only in the current browser; the OpenRouter API key remains server-side.
+Never prefix the key with `VITE_` or expose it in browser code. In Workspace Profile, you can override the default model for this browser by pasting an OpenRouter model ID (for example, `provider/model-name`) or its model-page URL. The selected model is sent to the server with chat requests as the only model for that request; eSirVibe will not silently switch to an older server-configured model if the selected model is rate-limited or unavailable. Clear the field with **Server default** to use the Vercel-configured model fallback order. A valid pasted ID or model URL is applied immediately and saved only in the current browser; the OpenRouter API key remains server-side.
 
 The built-in no-key maths solver is intentionally limited to simple linear equations. More advanced algebra, calculus, geometry and subject-specific explanations use the optional reasoning model.
 
