@@ -30,9 +30,16 @@ test("blank input means use the server-configured model", () => {
   assert.equal(normalizeModelId(undefined), null);
 });
 
-test("puts the selected model first and removes duplicate fallbacks", () => {
+test("a selected model is authoritative and does not silently fall through to server defaults", () => {
   assert.deepEqual(
-    buildModelCandidates(["z-ai/glm-5.3:free", "openai/gpt-4.1-mini"], "openai/gpt-4.1-mini"),
-    ["openai/gpt-4.1-mini", "z-ai/glm-5.3:free"]
+    buildModelCandidates(["z-ai/glm-5.3:free", "openai/gpt-4.1-mini"], "anthropic/claude-3.5-haiku"),
+    ["anthropic/claude-3.5-haiku"]
+  );
+});
+
+test("server defaults are used only when no model is selected", () => {
+  assert.deepEqual(
+    buildModelCandidates(["z-ai/glm-5.3:free", "openai/gpt-4.1-mini"], null),
+    ["z-ai/glm-5.3:free", "openai/gpt-4.1-mini"]
   );
 });
