@@ -1134,3 +1134,34 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 @media (min-width:561px) and (max-width:1120px) {
   .tools-menu-toggle { display:inline-flex; }
 }
+
+
+/* OpenRouter model override in Workspace Profile. */
+.model-picker-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.model-picker-actions .test-model-connection { margin-top: 9px; }
+.model-picker-reset {
+  min-height: 34px;
+  margin-top: 9px;
+  padding: 0 11px;
+  border: 1px solid #e9e8e6;
+  border-radius: 8px;
+  color: #777680;
+  background: #fff;
+  font-size: 9px;
+  font-weight: 650;
+}
+.model-picker-reset:hover {
+  border-color: #dcd7f8;
+  color: #5e50c4;
+  background: #fbfaff;
+}
+.model-footnote strong {
+  color: #5d586f;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}

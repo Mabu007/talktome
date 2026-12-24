@@ -1,5 +1,6 @@
 import type { AudioTranscriber as MediaPipeAudioTranscriber } from "@mediapipe/tasks-audio";
 import type { SpeechToTextProvider, VoiceActivityDetector } from "./providers";
+import { getVoiceActivityThreshold, VOICE_ACTIVITY_ONSET_MS, shouldAcceptVoiceTranscript, shouldProcessVoiceChunk } from "./voice-activity";
 
 type SpeechResultEvent = {
   resultIndex: number;
@@ -64,11 +65,14 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   private speechRecognition: SpeechRecognitionLike | null = null;
   private transcriber: MediaPipeAudioTranscriber | null = null;
   private transcriberQueue: Promise<void> = Promise.resolve();
+  private playbackPreRollChunk: Float32Array | null = null;
   private seenFinalSegments = new Set<string>();
   private active = false;
   private muted = false;
   private speechActive = false;
   private playbackActive = false;
+  private speechStartedAt = 0;
+  private playbackStartedAt = 0;
   private aboveThresholdAt = 0;
   private belowThresholdAt = 0;
   private noiseFloor = 0.006;
@@ -345,6 +349,15 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     node.port.onmessage = (event: MessageEvent<Float32Array>) => {
       if (!this.active || this.muted || !this.transcriber) return;
       if (!(event.data instanceof Float32Array) || event.data.length === 0) return;
+
+      if (this.playbackActive && !this.speechActive) {
+        // Keep one bounded pre-roll chunk. Do not feed assistant playback into
+        // the stateful ASR stream unless VAD later confirms user speech.
+        this.playbackPreRollChunk = event.data.slice();
+        return;
+      }
+
+      this.flushPlaybackPreRoll();
       this.enqueueMediaPipeChunk(event.data);
     };
 
@@ -357,11 +370,13 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
 
   private enqueueMediaPipeChunk(chunk: Float32Array): void {
     const transcriber = this.transcriber;
-    if (!transcriber || !this.active || this.muted) return;
+    if (!transcriber || !this.active || this.muted ||
+        !shouldProcessVoiceChunk(this.playbackActive, this.speechActive)) return;
 
     this.transcriberQueue = this.transcriberQueue
       .then(async () => {
-        if (!this.active || this.muted || this.transcriber !== transcriber) return;
+        if (!this.active || this.muted || this.transcriber !== transcriber ||
+            !shouldProcessVoiceChunk(this.playbackActive, this.speechActive)) return;
         const result = await transcriber.transcribeStream(chunk);
         this.consumeMediaPipeResult(result as MediaPipeResult);
       })
@@ -376,7 +391,8 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   }
 
   private consumeMediaPipeResult(result: MediaPipeResult): void {
-    if (!this.active || this.muted) return;
+    if (!this.active || this.muted ||
+        !shouldAcceptVoiceTranscript(this.playbackActive, this.speechActive)) return;
     const segments = Array.isArray(result.segments) ? result.segments : [];
     let interim = "";
 
@@ -461,17 +477,63 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     }
   }
 
+  get isPlaybackActive(): boolean {
+    return this.playbackActive;
+  }
+
+  private flushPlaybackPreRoll(): void {
+    const chunk = this.playbackPreRollChunk;
+    this.playbackPreRollChunk = null;
+    if (chunk && this.active && !this.muted &&
+        shouldProcessVoiceChunk(this.playbackActive, this.speechActive)) {
+      this.enqueueMediaPipeChunk(chunk);
+    }
+  }
+
   setPlaybackActive(active: boolean): void {
+    if (this.playbackActive === active) return;
     this.playbackActive = active;
+
+    if (active) {
+      this.playbackStartedAt = performance.now();
+      this.playbackPreRollChunk = null;
+      window.clearTimeout(this.restartTimer);
+      window.clearTimeout(this.finalTimer);
+      this.pendingTranscript = "";
+      this.options.onInterim("");
+
+      // Keep the microphone stream and VAD alive so the user can interrupt.
+      // Pause browser ASR because it otherwise transcribes the assistant's voice.
+      if (this.mode === "browser" && this.speechRecognition && this.active && !this.muted) {
+        try {
+          this.speechRecognition.stop();
+        } catch {
+          // onend/restart handling will recover if the browser is mid-transition.
+        }
+      }
+      return;
+    }
+
+    this.playbackStartedAt = 0;
+    // If the user interrupted while playback was active, feed the saved
+    // opening microphone chunk before the next normal chunk.
+    this.flushPlaybackPreRoll();
+
+    // Restart browser ASR after playback. The VAD remained active throughout.
+    if (this.mode === "browser" && this.speechRecognition && this.active &&
+        !this.muted && !this.recognitionBlocked) {
+      this.restartDelay = 300;
+      this.scheduleRecognitionRestart(this.speechRecognition);
+    }
   }
 
   private scheduleRecognitionRestart(recognition: SpeechRecognitionLike): void {
     window.clearTimeout(this.restartTimer);
-    if (!this.active || this.muted || this.recognitionBlocked) return;
+    if (!this.active || this.muted || this.playbackActive || this.recognitionBlocked) return;
     const delay = this.restartDelay;
     this.restartDelay = Math.min(4000, Math.round(this.restartDelay * 1.7));
     this.restartTimer = window.setTimeout(() => {
-      if (!this.active || this.muted || this.recognitionBlocked ||
+      if (!this.active || this.muted || this.playbackActive || this.recognitionBlocked ||
           this.speechRecognition !== recognition) return;
       try {
         recognition.start();
@@ -483,6 +545,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
   }
 
   private handleRecognitionResult(event: SpeechResultEvent): void {
+    if (!shouldAcceptVoiceTranscript(this.playbackActive, this.speechActive)) return;
     let interim = "";
     for (let index = event.resultIndex; index < event.results.length; index += 1) {
       const result = event.results[index];
@@ -502,7 +565,18 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
     const text = this.pendingTranscript.trim();
     this.pendingTranscript = "";
     this.options.onInterim("");
-    if (text && this.active && !this.muted) this.options.onTranscript(text);
+    if (text && this.active && !this.muted &&
+        shouldAcceptVoiceTranscript(this.playbackActive, this.speechActive)) {
+      console.info("[esirvibe.voice]", JSON.stringify({
+        event: "transcript_finalized",
+        mode: this.mode,
+        speechToTranscriptMs: this.speechStartedAt > 0
+          ? Math.round(performance.now() - this.speechStartedAt)
+          : null
+      }));
+      this.speechStartedAt = 0;
+      this.options.onTranscript(text);
+    }
   }
 
   private sampleVad(): void {
@@ -513,20 +587,18 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       energy += this.timeData[index] * this.timeData[index];
     }
     const rms = Math.sqrt(energy / this.timeData.length);
-    const echoGuard = this.playbackActive ? 1.55 : 1;
-    const threshold = (this.speechActive
-      ? Math.max(0.009, this.noiseFloor * 2.1)
-      : Math.max(0.014, this.noiseFloor * 3.0)) * echoGuard;
+    const threshold = getVoiceActivityThreshold(this.noiseFloor, this.speechActive, this.playbackActive);
+    const onsetMs = VOICE_ACTIVITY_ONSET_MS;
     const now = performance.now();
 
     if (rms > threshold) {
       this.aboveThresholdAt = this.aboveThresholdAt || now;
       this.belowThresholdAt = 0;
       window.clearTimeout(this.finalTimer);
-      if (!this.speechActive && now - this.aboveThresholdAt > 180) this.beginSpeech();
+      if (!this.speechActive && now - this.aboveThresholdAt > onsetMs) this.beginSpeech();
     } else {
       this.aboveThresholdAt = 0;
-      if (!this.speechActive) this.noiseFloor = this.noiseFloor * 0.97 + rms * 0.03;
+      if (!this.speechActive && !this.playbackActive) this.noiseFloor = this.noiseFloor * 0.97 + rms * 0.03;
       if (this.speechActive) {
         this.belowThresholdAt = this.belowThresholdAt || now;
         if (now - this.belowThresholdAt > 620) this.endSpeech();
@@ -536,6 +608,15 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
 
   private beginSpeech(): void {
     this.speechActive = true;
+    this.speechStartedAt = performance.now();
+    if (this.playbackActive) {
+      console.info("[esirvibe.voice]", JSON.stringify({
+        event: "barge_in_detected",
+        playbackToVADMs: this.playbackStartedAt > 0
+          ? Math.round(this.speechStartedAt - this.playbackStartedAt)
+          : null
+      }));
+    }
     this.options.onActivity(true);
     if (this.mode === "hosted" && this.hostedEnabled) this.beginRecording();
   }
@@ -610,7 +691,7 @@ export class VoiceInputController implements SpeechToTextProvider, VoiceActivity
       this.transcriptionController?.abort();
       this.options.onInterim("");
       this.options.onActivity(false);
-    } else if (this.active && this.speechRecognition && !this.recognitionBlocked) {
+    } else if (this.active && this.speechRecognition && !this.playbackActive && !this.recognitionBlocked) {
       try {
         this.speechRecognition.start();
       } catch {

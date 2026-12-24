@@ -5,6 +5,15 @@ import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw"
 import "@excalidraw/excalidraw/index.css";
 import "./workspace.css";
 import { VoiceInputController } from "./voice-input";
+import { PhraseBuffer } from "./phrase-buffer";
+import { SpeechPhraseQueue } from "./speech-queue";
+import { isCurrentTurn } from "./conversation-turn";
+import { shouldSpeakForPrompt } from "./chat-mode";
+import { normalizeModelId } from "./model-selection";
+import { upsertStreamingAssistantMessage } from "./stream-message";
+import { buildLessonSkeletons } from "./lesson-board.js";
+import { consumeSseStream } from "./sse-client";
+import { clearMemories, forgetMemories, listMemories, rememberMemory, searchMemories, type SavedMemory } from "./memory";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
 import type { PhononTTS as PhononTtsEngine } from "phonon-tts";
@@ -18,7 +27,7 @@ type CanvasApi = {
   setActiveTool?: (tool: { type: string; locked?: boolean }) => void;
 };
 
-type DisplayMessage = { role: "user" | "assistant"; content: string };
+type DisplayMessage = { id?: string; role: "user" | "assistant"; content: string };
 type LlmMessage = {
   role: "user" | "assistant" | "tool";
   content: string | null;
@@ -45,8 +54,8 @@ type ToolCall = { id: string; name: string; arguments: string };
 const WORKSPACE_KEY = "esirvibe.workspace.drawings.v1";
 const LEGACY_WORKSPACE_KEY = "talktome.workspace.graph.v1";
 const BACKGROUND_KEY = "talktome.workspace.background.v1";
-const SIRVIBE_SETUP_KEY = "esirvibe.sirvibe.setup.v1";
 const AUDIO_REPLIES_KEY = "esirvibe.audio-replies.v1";
+const MODEL_SELECTION_KEY = "esirvibe.openrouter-model.v1";
 type WorkspaceMode = "voice" | "chat";
 type BackgroundMode = "grid" | "dots" | "blank";
 
@@ -55,6 +64,12 @@ function readBackgroundPreference(): BackgroundMode {
     const saved = localStorage.getItem(BACKGROUND_KEY);
     return saved === "grid" || saved === "blank" || saved === "dots" ? saved : "grid";
   } catch { return "grid"; }
+}
+
+function readModelPreference(): string {
+  try {
+    return normalizeModelId(localStorage.getItem(MODEL_SELECTION_KEY)) || "";
+  } catch { return ""; }
 }
 const ExcalidrawCanvas = Excalidraw as React.ComponentType<any>;
 
@@ -246,6 +261,12 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
   };
 
   switch (call.name) {
+    case "board_draw_lesson": {
+      const lesson = buildLessonSkeletons(args);
+      if ("error" in lesson) return { error: lesson.error };
+      const result = appendSkeletons(lesson.elements);
+      return { ...result, layout: lesson.layout, sectionCount: lesson.sectionCount };
+    }
     case "board_create_text": {
       const text = String(args.text || "").slice(0, 2000);
       if (!text) return { error: "Text is required." };
@@ -368,7 +389,7 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
     case "board_get_summary":
       return {
         count: current.length,
-        elements: current.slice(0, 80).map((element: any) => ({
+        elements: current.slice(-80).map((element: any) => ({
           id: element.id,
           type: element.type,
           x: Math.round(element.x || 0),
@@ -389,7 +410,7 @@ function executeCanvasTool(api: CanvasApi, call: ToolCall): unknown {
 
 function runLocalDemoAgent(prompt: string, api: CanvasApi): string {
   const query = prompt.toLowerCase();
-  const wantsVisual = /\b(draw|diagram|flowchart|visuali[sz]e|map|show me|teach me|explain|solve|maths|mathematics|algebra|quadratic|calculus|geometry|differentiate|integrate|plot)\b/.test(query) || /[-+]?\d*\.?\d*x\s*[+-]?\s*\d+\s*=/.test(query);
+  const wantsVisual = /\b(draw|diagram|flowchart|mind map|concept map|visuali[sz]e|plot|graph|illustrate)\b|explain visually|solve visually/.test(query) || /[-+]?\d*\.?\d*x\s*[+-]?\s*\d+\s*=/.test(query);
 
   if (!wantsVisual) {
     return "I'm here. The whiteboard and Sir Vibe are running in local demo mode, so you can explore the workspace without connecting an AI provider. Try asking me to draw a flowchart, explain a concept visually, or map out an idea. Your board and conversations save in this browser.";
@@ -489,59 +510,46 @@ async function streamCompletion(
   history: LlmMessage[],
   signal: AbortSignal,
   onEvent: (event: Record<string, any>) => void,
-  workspaceContext: string
+  workspaceContext: string,
+  selectedModel: string
 ): Promise<void> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages: history, workspaceContext }),
+    body: JSON.stringify({ messages: history, workspaceContext, model: selectedModel || undefined }),
     signal
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
-    throw new Error(detail.error || "The assistant request failed.");
+    throw new Error(detail.error || `The assistant request failed (HTTP ${response.status}).`);
   }
   if (!response.body) throw new Error("Streaming is not supported by this browser.");
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop() || "";
-    for (const chunk of chunks) {
-      const line = chunk.split("\n").find((item) => item.startsWith("data:"));
-      if (!line) continue;
-      try {
-        onEvent(JSON.parse(line.slice(5).trim()));
-      } catch {
-        // Ignore an incomplete event.
-      }
-    }
-  }
+  await consumeSseStream(response.body, onEvent);
 }
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(loadWorkspace);
   const [llmConfigured, setLlmConfigured] = useState(false);
   const [sttConfigured, setSttConfigured] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(() => {
-    try { return localStorage.getItem(SIRVIBE_SETUP_KEY) !== "complete"; } catch { return true; }
-  });
+  const [serverDefaultModel, setServerDefaultModel] = useState("");
+  const [selectedModel, setSelectedModel] = useState<string>(readModelPreference);
+  const [modelDraft, setModelDraft] = useState<string>(readModelPreference);
+  const [modelFeedback, setModelFeedback] = useState("");
+  const [setupOpen, setSetupOpen] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupProgress, setSetupProgress] = useState(0);
-  const [setupMessage, setSetupMessage] = useState("Prepare the on-device voice models.");
+  const [setupMessage, setSetupMessage] = useState("Prepare the optional on-device voice models.");
   const [setupError, setSetupError] = useState("");
+  const [savedMemories, setSavedMemories] = useState<SavedMemory[]>(() => {
+    try { return listMemories(localStorage); } catch { return []; }
+  });
   const [audioRepliesEnabled, setAudioRepliesEnabled] = useState(() => {
-    try { return localStorage.getItem(AUDIO_REPLIES_KEY) !== "off"; } catch { return true; }
+    try { return localStorage.getItem(AUDIO_REPLIES_KEY) === "on"; } catch { return false; }
   });
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
-  const [panel, setPanel] = useState<"assistant" | null>(null);
+  const [panel, setPanel] = useState<"assistant" | null>("assistant");
   const [draft, setDraft] = useState("");
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("voice");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("chat");
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>(readBackgroundPreference);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -632,11 +640,14 @@ function App() {
     activeChatTitle: workspace.chats.find((chat) => chat.id === workspace.activeChatId)?.title || "New chat",
     elementCount: workspace.board.elements.length,
     recentConversation: workspace.messages.slice(-8).map((message) => ({ role: message.role, excerpt: message.content.slice(0, 280) })),
-    visibleBoardContent: workspace.board.elements.slice(0, 80).map((element: any) => ({
+    visibleBoardContent: workspace.board.elements.slice(-80).map((element: any) => ({
       type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
       text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
+    })),
+    localMemories: savedMemories.slice(0, 16).map((memory) => ({
+      id: memory.id, category: memory.category, content: memory.content
     }))
-  }), [workspace.title, workspace.chats, workspace.activeChatId, workspace.board.elements, workspace.messages]);
+  }), [workspace.title, workspace.chats, workspace.activeChatId, workspace.board.elements, workspace.messages, savedMemories]);
 
   const persistWorkspaceNow = useCallback((snapshot: WorkspaceData) => {
     try {
@@ -685,6 +696,13 @@ function App() {
 
   useEffect(() => {
     try {
+      if (selectedModel) localStorage.setItem(MODEL_SELECTION_KEY, selectedModel);
+      else localStorage.removeItem(MODEL_SELECTION_KEY);
+    } catch { /* Model preference is optional when storage is disabled. */ }
+  }, [selectedModel]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(BACKGROUND_KEY, backgroundMode);
     } catch {
       // Background preference is optional when storage is disabled.
@@ -699,6 +717,22 @@ function App() {
       onTranscript: (text) => voicePromptRef.current(text),
       onInterim: setVoiceInterim,
       onActivity: (active) => {
+        if (active && voiceActiveRef.current && voiceControllerRef.current?.isPlaybackActive) {
+          // Barge-in: stop both the current model turn and its audio immediately.
+          speechAbortRef.current?.abort();
+          // Aborting the model stops future TTS chunks; closing the playback
+          // context also stops audio buffers that have already been scheduled.
+          const interruptedAudio = speechContextRef.current;
+          speechContextRef.current = null;
+          if (interruptedAudio && interruptedAudio.state !== "closed") {
+            void interruptedAudio.close().catch(() => undefined);
+          }
+          window.speechSynthesis?.cancel();
+          abortRef.current?.abort();
+          setVoiceStatus("You interrupted Sir Vibe · listening");
+          setSirMood("listening");
+          return;
+        }
         if (active) setVoiceStatus("Listening…");
         else setVoiceStatus("Listening for your next message");
         if (voiceActiveRef.current && !busyRef.current) setSirMood(active ? "listening" : "idle");
@@ -756,6 +790,7 @@ function App() {
         llmConfiguredRef.current = Boolean(data.llmConfigured);
         llmConfigReadyRef.current = true;
         setLlmConfigured(llmConfiguredRef.current);
+        setServerDefaultModel(typeof data.model === "string" ? data.model : "");
         setSttConfigured(Boolean(data.sttConfigured));
       })
       .catch(() => {
@@ -894,7 +929,12 @@ function App() {
     }
   }
 
-  async function playPhononReply(engine: PhononTtsEngine, text: string, signal: AbortSignal): Promise<void> {
+  async function playPhononReply(
+    engine: PhononTtsEngine,
+    text: string,
+    signal: AbortSignal,
+    onPlaybackStart?: () => void
+  ): Promise<void> {
     const audioContext = speechContextRef.current || new AudioContext({ sampleRate: engine.sampleRate });
     speechContextRef.current = audioContext;
     if (audioContext.state !== "running") await audioContext.resume();
@@ -903,6 +943,7 @@ function App() {
     let scheduledUntil = audioContext.currentTime + 0.025;
     let playingSources = 0;
     let streamEnded = false;
+    let playbackStarted = false;
     let finishPlayback: () => void = () => undefined;
     const playbackDone = new Promise<void>((resolve) => { finishPlayback = resolve; });
     const checkPlaybackDone = () => {
@@ -915,6 +956,10 @@ function App() {
     try {
       for await (const pcm of speech) {
         if (signal.aborted) break;
+        if (!playbackStarted) {
+          playbackStarted = true;
+          onPlaybackStart?.();
+        }
         const buffer = audioContext.createBuffer(1, pcm.length, engine.sampleRate);
         buffer.getChannelData(0).set(pcm);
         const source = audioContext.createBufferSource();
@@ -940,7 +985,11 @@ function App() {
     await speech.done;
   }
 
-  async function speakWithBrowserFallback(text: string, signal: AbortSignal): Promise<void> {
+  async function speakWithBrowserFallback(
+    text: string,
+    signal: AbortSignal,
+    onPlaybackStart?: () => void
+  ): Promise<void> {
     const synthesis = window.speechSynthesis;
     if (!synthesis) throw new Error("Phonon could not start and browser speech synthesis is unavailable.");
     synthesis.cancel();
@@ -960,7 +1009,10 @@ function App() {
         utterance.rate = 1;
         utterance.pitch = 1;
         if (preferredVoice) utterance.voice = preferredVoice;
-        utterance.onstart = () => setSirMood("speaking");
+        utterance.onstart = () => {
+          onPlaybackStart?.();
+          setSirMood("speaking");
+        };
         utterance.onend = finish;
         utterance.onerror = (event) => {
           signal.removeEventListener("abort", abort);
@@ -981,16 +1033,19 @@ function App() {
     speechAbortRef.current?.abort();
     speechAbortRef.current = controller;
     const microphoneWasActive = voiceActiveRef.current;
-    if (microphoneWasActive) voice?.setMuted(true);
-    voice?.setPlaybackActive(true);
     window.speechSynthesis?.cancel();
 
     try {
       const engine = await ensurePhonon();
       if (controller.signal.aborted) return;
+      // Only suppress ASR once audio is actually about to play. The microphone
+      // remains live for VAD so a user can interrupt the spoken response.
+      voice?.setPlaybackActive(true);
       await playPhononReply(engine, text, controller.signal);
     } catch (error) {
       if (controller.signal.aborted) return;
+      // Keep browser ASR paused during the fallback voice as well.
+      voice?.setPlaybackActive(true);
       const audioContext = speechContextRef.current;
       speechContextRef.current = null;
       if (audioContext && audioContext.state !== "closed") void audioContext.close();
@@ -1005,8 +1060,47 @@ function App() {
       if (speechAbortRef.current === controller) speechAbortRef.current = null;
       voice?.setPlaybackActive(false);
       if (microphoneWasActive && voiceActiveRef.current && !controller.signal.aborted) {
-        voice?.setMuted(false);
         setVoiceStatus("Listening · speak naturally");
+      }
+    }
+  }
+
+
+  async function playQueuedSpeechPhrase(
+    text: string,
+    signal: AbortSignal,
+    onPlaybackStart: () => void
+  ): Promise<void> {
+    let phononPlaybackStarted = false;
+    const markPlaybackStart = () => {
+      if (phononPlaybackStarted) return;
+      phononPlaybackStarted = true;
+      onPlaybackStart();
+    };
+
+    try {
+      const engine = await ensurePhonon();
+      if (signal.aborted) return;
+      await playPhononReply(engine, text, signal, markPlaybackStart);
+      if (phononPlaybackStarted || signal.aborted) return;
+      // If the model returned no audio frames, use the browser fallback.
+      setVoiceStatus("Phonon returned no audio · using browser voice");
+    } catch (error) {
+      if (signal.aborted) return;
+      // A partial Phonon stream must not be replayed from the beginning.
+      if (phononPlaybackStarted) throw error;
+      const audioContext = speechContextRef.current;
+      speechContextRef.current = null;
+      if (audioContext && audioContext.state !== "closed") void audioContext.close();
+      setVoiceStatus("Phonon unavailable · using browser voice");
+    }
+
+    if (!signal.aborted) {
+      try {
+        await speakWithBrowserFallback(text, signal, markPlaybackStart);
+      } catch (fallbackError) {
+        throw new Error(fallbackError instanceof Error ? fallbackError.message
+          : "Speech output failed.");
       }
     }
   }
@@ -1014,8 +1108,24 @@ function App() {
   async function processPrompt(rawPrompt: string, fromVoice = false): Promise<void> {
     const prompt = rawPrompt.trim();
     if (!prompt || busyRef.current) return;
+    if (modelDraft.trim() && !normalizeModelId(modelDraft)) {
+      setNotice("Your OpenRouter model entry is incomplete or invalid. Correct it in Workspace Profile before sending this message.");
+      setProfileOpen(true);
+      return;
+    }
+    const turnStartedAt = performance.now();
+    let timeToFirstTextMs: number | null = null;
+    let timeToFirstAudioMs: number | null = null;
+    let toolCallsExecuted = 0;
+    let turnFailed = false;
     const api = apiRef.current;
-    const shouldSpeak = fromVoice ? voiceActiveRef.current : audioRepliesEnabled;
+    // Text chat is strictly text-only. It must never initialise or wait for TTS.
+    const shouldSpeak = shouldSpeakForPrompt(
+      workspaceMode,
+      fromVoice,
+      voiceActiveRef.current,
+      audioRepliesEnabled
+    );
     if (shouldSpeak) {
       try {
         const audioContext = speechContextRef.current || new AudioContext({ sampleRate: 24000 });
@@ -1036,10 +1146,11 @@ function App() {
       ...workspace.history,
       { role: "user", content: prompt }
     ];
+    const assistantMessageId = crypto.randomUUID();
     updateCurrent((session) => ({
       ...session,
       updatedAt: Date.now(),
-      messages: [...session.messages, { role: "user", content: prompt }, { role: "assistant", content: "…" }],
+      messages: [...session.messages, { role: "user", content: prompt }, { id: assistantMessageId, role: "assistant", content: "…" }],
       history
     }));
 
@@ -1057,12 +1168,28 @@ function App() {
 
     let completed = false;
     let spokenReply = "";
+    let visibleAssistantText = "";
+    let speechController: AbortController | null = null;
+    let speechQueue: SpeechPhraseQueue | null = null;
+    let phraseBuffer: PhraseBuffer | null = null;
+    let speechPlaybackStarted = false;
+
+    const enqueueSpeakablePhrases = (phrases: string[]) => {
+      if (!speechQueue) return;
+      for (const phrase of phrases) {
+        for (const chunk of splitSpeechText(phrase)) speechQueue.enqueue(chunk);
+      }
+    };
+    const queueSpeechDelta = (delta: string) => {
+      if (phraseBuffer) enqueueSpeakablePhrases(phraseBuffer.push(delta));
+    };
+
     try {
-      if (!llmConfiguredRef.current) {
-        spokenReply = api
-          ? runLocalDemoAgent(prompt, api)
-          : "I’m ready to help. The whiteboard is still connecting, but we can start with the conversation. What would you like to work on?";
-        history.push({ role: "assistant", content: spokenReply });
+      if (!llmConfiguredRef.current && !selectedModel) {
+        const isVisualRequest = /\b(draw|diagram|flowchart|mind map|concept map|visuali[sz]e|plot|graph|illustrate)\b|explain visually|solve visually|show me (?:a|an|the) (?:diagram|chart|graph|map)\b/i.test(prompt);
+        if (api && isVisualRequest) {
+          spokenReply = runLocalDemoAgent(prompt, api);
+          history.push({ role: "assistant", content: spokenReply });
         updateCurrent((session) => ({
           ...session,
           messages: [
@@ -1072,20 +1199,42 @@ function App() {
           history,
           updatedAt: Date.now()
         }));
-        setNotice("Local demo mode · no API keys required");
-        completed = true;
-
-        if (shouldSpeak && spokenReply.trim()) {
-          try {
-            await speakVoiceReply(spokenReply);
-          } catch (error) {
-            setVoiceStatus("Speech playback unavailable");
-            setNotice(error instanceof Error ? error.message : "Speech output failed.");
+          setNotice("Local whiteboard demo · connect an AI model for open-ended chat");
+          completed = true;
+          if (shouldSpeak && spokenReply.trim()) {
+            try {
+              await speakVoiceReply(spokenReply);
+            } catch (error) {
+              setVoiceStatus("Speech playback unavailable");
+              setNotice(error instanceof Error ? error.message : "Speech output failed.");
+            }
+          } else {
+            setSirMood("happy");
           }
-        } else {
-          setSirMood("happy");
+          return;
         }
-        return;
+
+        throw new Error(
+          "AI chat is not configured on this deployment. Add OPENROUTER_API_KEY and a model variable (Primary_Decision_Model or LLM_Model) to this Vercel environment, then redeploy."
+        );
+      }
+
+      if (shouldSpeak) {
+        speechController = new AbortController();
+        speechAbortRef.current?.abort();
+        speechAbortRef.current = speechController;
+        const speechSignal = speechController.signal;
+        speechQueue = new SpeechPhraseQueue((phrase) =>
+          playQueuedSpeechPhrase(phrase, speechSignal, () => {
+            if (!speechPlaybackStarted) {
+              speechPlaybackStarted = true;
+              timeToFirstAudioMs = Math.round(performance.now() - turnStartedAt);
+              voiceControllerRef.current?.setPlaybackActive(true);
+            }
+          })
+        );
+        // Shorter phrase boundaries let speech begin before the full answer arrives.
+        phraseBuffer = new PhraseBuffer(18, 140);
       }
 
       for (let round = 0; round < 5; round += 1) {
@@ -1093,24 +1242,21 @@ function App() {
         let calls: ToolCall[] = [];
         await streamCompletion(history, controller.signal, (message) => {
           if (message.type === "delta" && typeof message.text === "string") {
-            const previousText = responseText;
+            if (timeToFirstTextMs === null) timeToFirstTextMs = Math.round(performance.now() - turnStartedAt);
             responseText += message.text;
-            updateCurrent((session) => {
-              const next = [...session.messages];
-              const last = next[next.length - 1];
-              if (last?.role === "assistant" && (last.content === "…" || last.content === previousText)) {
-                next[next.length - 1] = { role: "assistant", content: responseText };
-              } else {
-                next.push({ role: "assistant", content: responseText });
-              }
-              return { ...session, messages: next };
-            });
+            visibleAssistantText += message.text;
+            queueSpeechDelta(message.text);
+            const renderedText = visibleAssistantText;
+            updateCurrent((session) => ({
+              ...session,
+              messages: upsertStreamingAssistantMessage(session.messages, assistantMessageId, renderedText)
+            }));
           }
           if (message.type === "tool_calls" && Array.isArray(message.calls)) {
             calls = message.calls as ToolCall[];
           }
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
-        }, workspaceContext);
+        }, workspaceContext, selectedModel);
 
         if (controller.signal.aborted) return;
         if (!calls.length) {
@@ -1121,15 +1267,11 @@ function App() {
             const emptyReply = "I didn't receive any text or canvas action from the configured model. Please try again.";
             updateCurrent((session) => ({
               ...session,
-              messages: [
-                ...session.messages.filter((message: DisplayMessage, index: number) =>
-                  !(index === session.messages.length - 1 && message.role === "assistant" && message.content === "…")
-                ),
-                { role: "assistant", content: emptyReply }
-              ]
+              messages: upsertStreamingAssistantMessage(session.messages, assistantMessageId, emptyReply)
             }));
             history.push({ role: "assistant", content: emptyReply });
             spokenReply = emptyReply;
+            queueSpeechDelta(emptyReply);
           }
           completed = true;
           break;
@@ -1146,14 +1288,29 @@ function App() {
         });
 
         for (const call of calls) {
-          setNotice("Working on the whiteboard: " + call.name.replaceAll("_", " ") + "…");
+          toolCallsExecuted += 1;
+          setNotice(call.name.startsWith("board_") ? "Working on the whiteboard…" : "Using " + call.name.replaceAll("_", " ") + "…");
           let result: unknown;
           try {
-            result = api
-              ? executeCanvasTool(api, call)
-              : { error: "The whiteboard is still connecting. Try the canvas action again in a moment." };
+            const args = parseToolArguments(call.arguments);
+            if (call.name === "memory_remember") {
+              const saved = rememberMemory(localStorage, String(args.content || ""), String(args.category || "general"));
+              setSavedMemories(listMemories(localStorage));
+              result = { saved: true, storage: "this browser only", memory: saved };
+            } else if (call.name === "memory_search") {
+              result = { memories: searchMemories(localStorage, String(args.query || "")) };
+            } else if (call.name === "memory_forget") {
+              const query = String(args.query || "");
+              const removed = query.trim().toLocaleLowerCase() === "all" ? clearMemories(localStorage) : forgetMemories(localStorage, query);
+              setSavedMemories(listMemories(localStorage));
+              result = { removed, remaining: listMemories(localStorage).length };
+            } else {
+              result = api
+                ? executeCanvasTool(api, call)
+                : { error: "The whiteboard is still connecting. Try the canvas action again in a moment." };
+            }
           } catch (error) {
-            result = { error: error instanceof Error ? error.message : "Canvas operation failed." };
+            result = { error: error instanceof Error ? error.message : "The requested operation failed." };
           }
           history.push({
             role: "tool",
@@ -1173,73 +1330,130 @@ function App() {
         history.push({ role: "user", content: "Continue from the tool results and briefly report what changed." });
         let responseText = "";
         await streamCompletion(history, controller.signal, (message) => {
-          if (message.type === "delta" && typeof message.text === "string") responseText += message.text;
+          if (message.type === "delta" && typeof message.text === "string") {
+            responseText += message.text;
+            visibleAssistantText += message.text;
+            queueSpeechDelta(message.text);
+            const renderedText = visibleAssistantText;
+            updateCurrent((session) => ({
+              ...session,
+              messages: upsertStreamingAssistantMessage(session.messages, assistantMessageId, renderedText),
+              updatedAt: Date.now()
+            }));
+          }
           if (message.type === "error") throw new Error(message.message || "The model request failed.");
-        }, workspaceContext);
+        }, workspaceContext, selectedModel);
         if (responseText) {
+          // The streamed deltas already updated the visible assistant message.
           history.push({ role: "assistant", content: responseText });
           spokenReply = responseText;
-          updateCurrent((session) => {
-            const next = [...session.messages];
-            const last = next[next.length - 1];
-            if (last?.role === "assistant" && last.content === "…") next[next.length - 1] = { role: "assistant", content: responseText };
-            else next.push({ role: "assistant", content: responseText });
-            return { ...session, messages: next, updatedAt: Date.now() };
-          });
         }
       }
       updateCurrent((session) => ({ ...session, history, updatedAt: Date.now() }));
       setNotice("");
 
-      if (shouldSpeak && spokenReply.trim()) {
+      // Flush the final partial phrase, then wait for queued audio to finish.
+      // Each earlier phrase has already been sent to Phonon while the LLM streamed.
+      if (phraseBuffer && speechQueue) {
+        enqueueSpeakablePhrases(phraseBuffer.flush());
         try {
-          await speakVoiceReply(spokenReply);
+          await speechQueue.finish();
         } catch (error) {
-          setVoiceStatus("Speech playback unavailable");
-          setNotice(error instanceof Error ? error.message : "Speech output failed.");
-          setSirMood("confused");
+          if (!speechController?.signal.aborted) {
+            setVoiceStatus("Speech playback unavailable");
+            setNotice(error instanceof Error ? error.message : "Speech output failed.");
+          }
         }
-      } else if (spokenReply.trim()) {
-        setSirMood("happy");
       }
+
+      if (spokenReply.trim()) setSirMood("happy");
     } catch (error) {
       if (!controller.signal.aborted) {
+        turnFailed = true;
         const message = error instanceof Error ? error.message : "Something went wrong.";
         setNotice(message);
         setSirMood("confused");
-        updateCurrent((session) => ({
-          ...session,
-          messages: [
-            ...session.messages.filter((item, index) =>
-              !(index === session.messages.length - 1 && item.role === "assistant" && item.content === "…")
-            ),
-            { role: "assistant", content: "I ran into a problem: " + message }
-          ],
-          updatedAt: Date.now()
-        }));
+        updateCurrent((session) => {
+          const targetIndex = session.messages.findIndex((item) => item.id === assistantMessageId);
+          const next = [...session.messages];
+          if (targetIndex < 0) {
+            next.push({ role: "assistant", content: "I ran into a problem: " + message });
+          } else if (next[targetIndex].content === "…") {
+            next[targetIndex] = { ...next[targetIndex], content: "I ran into a problem: " + message };
+          } else {
+            next.push({ role: "assistant", content: "I ran into a problem: " + message });
+          }
+          return { ...session, messages: next, updatedAt: Date.now() };
+        });
       }
     } finally {
-      setBusy(false);
-      busyRef.current = false;
-      abortRef.current = null;
-      setSirMood((current) =>
-        current === "thinking" || current === "speaking"
-          ? (voiceActiveRef.current ? "listening" : "idle")
-          : current
-      );
-      const nextVoicePrompt = voiceQueueRef.current.shift();
-      if (nextVoicePrompt && voiceActiveRef.current) {
-        window.setTimeout(() => {
-          if (voiceActiveRef.current && !busyRef.current) void processPrompt(nextVoicePrompt, true);
-        }, 0);
+      console.info("[esirvibe.turn]", JSON.stringify({
+        outcome: controller.signal.aborted ? "aborted" : turnFailed ? "error" : "finished",
+        durationMs: Math.round(performance.now() - turnStartedAt),
+        timeToFirstTextMs,
+        timeToFirstAudioMs,
+        audioReplyRequested: shouldSpeak,
+        voiceInput: fromVoice,
+        toolCallsExecuted
+      }));
+      speechQueue?.cancel();
+
+      // A stopped request may finish after the user has already started a new
+      // turn. Only the owner of the current speech controller may reset audio.
+      const ownsSpeechTurn = speechController !== null &&
+        isCurrentTurn(speechAbortRef.current, speechController);
+      if (speechController && ownsSpeechTurn) {
+        if (!speechController.signal.aborted) speechController.abort();
+        speechAbortRef.current = null;
+        if (speechPlaybackStarted) {
+          voiceControllerRef.current?.setPlaybackActive(false);
+          if (voiceActiveRef.current) setVoiceStatus("Listening · speak naturally");
+        }
+      }
+
+      // stopGeneration releases the UI immediately. A later finalizer from that
+      // old request must not clear the next request's busy/abort state.
+      if (isCurrentTurn(abortRef.current, controller)) {
+        setBusy(false);
+        busyRef.current = false;
+        abortRef.current = null;
+        setSirMood((current) =>
+          current === "thinking" || current === "speaking"
+            ? (voiceActiveRef.current ? "listening" : "idle")
+            : current
+        );
+        const nextVoicePrompt = voiceQueueRef.current.shift();
+        if (nextVoicePrompt && voiceActiveRef.current) {
+          window.setTimeout(() => {
+            if (voiceActiveRef.current && !busyRef.current) void processPrompt(nextVoicePrompt, true);
+          }, 0);
+        }
       }
     }
   }
 
   async function submitPrompt(event?: React.FormEvent) {
     event?.preventDefault();
-    if (workspaceMode !== "chat") return;
     await processPrompt(draft, false);
+  }
+
+  function saveModelSelection() {
+    const normalized = normalizeModelId(modelDraft);
+    if (modelDraft.trim() && !normalized) {
+      setModelFeedback("Enter a model ID like provider/model-name, or paste an OpenRouter model-page URL.");
+      return;
+    }
+    setSelectedModel(normalized || "");
+    setModelDraft(normalized || "");
+    setModelFeedback(normalized
+      ? "Model saved for this browser. New requests will use only this model."
+      : "Using the server-configured default model.");
+  }
+
+  function useServerDefaultModel() {
+    setSelectedModel("");
+    setModelDraft("");
+    setModelFeedback("Using the server-configured default model.");
   }
 
   function startNewChat() {
@@ -1284,28 +1498,21 @@ function App() {
       const voice = voiceControllerRef.current;
       if (!voice) throw new Error("Voice services are still starting. Close this window and try again.");
       await voice.prepare((progress) => {
-        setSetupProgress(Math.round(progress * 0.55));
+        setSetupProgress(Math.round(progress * 0.6));
         setSetupMessage(progress >= 100 ? "Speech recognition downloaded" : "Downloading Moonshine speech model · " + progress + "%");
       });
 
       setSetupMessage("Preparing Sir Vibe’s voice…");
       await ensurePhonon((progress, cached) => {
-        setSetupProgress(55 + Math.round(progress * 0.35));
+        setSetupProgress(60 + Math.round(progress * 0.4));
         setSetupMessage(cached ? "Voice model is already cached" : "Downloading voice model · " + progress + "%");
       });
 
-      setSetupMessage("Preparing visual presence model…");
-      const { CameraPresenceProvider: Provider } = await import("./camera");
-      await Provider.prepareAssets((progress) => {
-        setSetupProgress(90 + Math.round(progress * 0.1));
-        setSetupMessage(progress >= 100 ? "Visual presence model downloaded" : "Downloading presence model · " + progress + "%");
-      });
 
-      try { localStorage.setItem(SIRVIBE_SETUP_KEY, "complete"); } catch { /* Setup can still be used in this session. */ }
       setSetupProgress(100);
-      setSetupMessage("Sir Vibe is ready.");
+      setSetupMessage("Local voice models are ready.");
       setSetupOpen(false);
-      setNotice("Sir Vibe is ready. Your local voice models are prepared.");
+      setNotice("Local voice models are ready. Camera detection loads only when you turn the camera on.");
     } catch (error) {
       setSetupError(error instanceof Error ? error.message : "Setup could not finish. Please try again.");
     } finally {
@@ -1361,6 +1568,7 @@ function App() {
     const speechContext = speechContextRef.current;
     speechContextRef.current = null;
     if (speechContext && speechContext.state !== "closed") void speechContext.close();
+    voiceControllerRef.current?.setPlaybackActive(false);
     await voiceControllerRef.current?.stop();
     setSirMouthLevel(0);
     setSirMood("idle");
@@ -1397,6 +1605,7 @@ function App() {
     const speechContext = speechContextRef.current;
     speechContextRef.current = null;
     if (speechContext && speechContext.state !== "closed") void speechContext.close();
+    voiceControllerRef.current?.setPlaybackActive(false);
     voiceQueueRef.current = [];
     if (voiceActiveRef.current) voiceControllerRef.current?.setMuted(false);
     updateCurrent((session) => {
@@ -1788,22 +1997,76 @@ function App() {
                   <div className="settings-content profile-settings">
                     <div className="settings-card">
                       <div className="setting-section-title">AI CONFIGURATION</div>
-                      <p className="privacy-description">The language model, provider and API credentials are configured on the server. The browser does not select a model or receive API keys.</p>
-                      <div className="setting-row"><span>Chat service</span><strong>{llmConfigured ? "Ready" : "Local demo"}</strong></div>
+                      <p className="privacy-description">Choose a model directly from OpenRouter without changing Vercel settings. Paste its model ID or model-page URL.</p>
+                      <div className="setting-row"><span>Chat service</span><strong>{llmConfigured ? "Ready" : "Not configured"}</strong></div>
+                      <label className="setting-label" htmlFor="openrouter-model-id">OpenRouter model ID or URL</label>
+                      <input
+                        id="openrouter-model-id"
+                        className="model-search"
+                        type="text"
+                        value={modelDraft}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          const normalized = normalizeModelId(value);
+                          setModelDraft(value);
+                          // Apply a complete pasted model ID or OpenRouter URL immediately.
+                          // An incomplete/invalid edit clears the prior selection rather than
+                          // quietly continuing to send the old model.
+                          setSelectedModel(normalized || "");
+                          setModelFeedback(normalized
+                            ? "Selected for new requests. The server will use this model only."
+                            : value.trim() ? "Finish entering a valid OpenRouter model ID or URL." : "Using the server default until a model is selected.");
+                        }}
+                        placeholder="z-ai/glm-5.3:free"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <div className="model-picker-actions">
+                        <button type="button" className="test-model-connection" onClick={saveModelSelection}>Use model</button>
+                        <button type="button" className="model-picker-reset" onClick={useServerDefaultModel}>Server default</button>
+                      </div>
+                      <p className="model-footnote">
+                        Active: <strong>{selectedModel || serverDefaultModel || (llmConfigured ? "Server default" : "Not configured")}</strong>.
+                        {selectedModel
+                          ? " This browser selection is exclusive; eSirVibe will not silently switch to an older Vercel model if it fails."
+                          : " Server defaults and their configured fallbacks are active."}
+                        Your OpenRouter API key stays on the server.
+                      </p>
+                      {modelFeedback && <p className="model-test-status" role="status">{modelFeedback}</p>}
                       <div className="setting-row"><span>Voice output</span><strong>Phonon 31M · local</strong></div>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">WORKSPACE</div>
-                      <div className="setting-row"><span>Default interaction</span><strong>Voice</strong></div>
+                      <div className="setting-row"><span>Default interaction</span><strong>Chat</strong></div>
                       <div className="setting-row"><span>Background</span><strong>{backgroundMode[0].toUpperCase() + backgroundMode.slice(1)}</strong></div>
                       <div className="setting-row"><span>Autosave</span><strong>After you pause · this browser</strong></div>
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">LOCAL MODELS</div>
-                      <p className="privacy-description">Prepare or refresh the speech, voice and visual-presence models stored in this browser.</p>
+                      <p className="privacy-description">Prepare or refresh speech recognition and voice models. The face detector loads only when you turn the camera on.</p>
                       <button type="button" className="setup-again-button" onClick={() => { setProfileOpen(false); setSetupOpen(true); setSetupError(""); }}>
                         <Icon name="download"/> Prepare local models
                       </button>
+                    </div>
+                    <div className="settings-card">
+                      <div className="setting-section-title">ON-DEVICE MEMORY</div>
+                      <div className="setting-row"><span>Saved memories</span><strong>{savedMemories.length} · this browser</strong></div>
+                      <p className="privacy-description">The assistant saves a memory only when you explicitly ask. These records do not sync to another device.</p>
+                      {savedMemories.slice(0, 6).map((memory) => (
+                        <div className="setting-row" key={memory.id}>
+                          <span>{memory.content}</span>
+                          <button type="button" className="setup-again-button" onClick={() => {
+                            forgetMemories(localStorage, memory.id);
+                            setSavedMemories(listMemories(localStorage));
+                          }}>Remove</button>
+                        </div>
+                      ))}
+                      {savedMemories.length > 0 && (
+                        <button type="button" className="setup-again-button" onClick={() => {
+                          clearMemories(localStorage);
+                          setSavedMemories([]);
+                        }}>Clear all memories</button>
+                      )}
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">PRIVACY</div>
@@ -1889,12 +2152,19 @@ function App() {
                 <strong>{voiceActive ? voiceStatus : "Voice mode"}</strong>
                 <small>{voiceInterim || (voiceActive ? "Speak naturally · interrupt whenever" : "Tap the microphone to start talking")}</small>
               </span>
+              <button
+                type="button"
+                className="voice-stop"
+                onClick={() => setPanel((current) => current === "assistant" ? null : "assistant")}
+                aria-expanded={panel === "assistant"}
+                aria-controls="sir-vibe-conversation"
+              >{panel === "assistant" ? "Hide transcript" : "Transcript"}</button>
               {busy && <button type="button" className="voice-stop" onClick={stopGeneration}>Stop response</button>}
             </div>
           )}
 
-          {panel === "assistant" && workspaceMode === "chat" && (
-            <aside className="side-panel floating-chat-card" style={{ left: chatPosition.x, top: chatPosition.y }}>
+          {panel === "assistant" && (
+            <aside id="sir-vibe-conversation" className="side-panel floating-chat-card" style={{ left: chatPosition.x, top: chatPosition.y }}>
               <div className="side-panel-header chat-card-drag-handle"
                 onPointerDown={startChatDrag} onPointerMove={moveChatDrag}
                 onPointerUp={endChatDrag} onPointerCancel={endChatDrag}>
@@ -2073,10 +2343,10 @@ function App() {
               <span className="sirvibe-setup-mark">e</span>
               <span>eSir<span>Vibe</span></span>
             </div>
-            <div className="sirvibe-setup-kicker">FIRST-TIME SETUP</div>
-            <h2 id="sirvibe-setup-title">Set up Sir Vibe</h2>
+            <div className="sirvibe-setup-kicker">OPTIONAL VOICE SETUP</div>
+            <h2 id="sirvibe-setup-title">Prepare local voice</h2>
             <p className="sirvibe-setup-description">
-              Prepare the local voice and presence models once. They are stored in this browser so Sir Vibe can listen and speak without repeatedly downloading them.
+              You can start chatting without downloading anything here. Prepare speech recognition and Sir Vibe’s voice now to cache them on this device. Camera detection stays off until you enable the camera.
             </p>
             <div className="sirvibe-setup-steps">
               <div className="sirvibe-setup-step">
@@ -2089,11 +2359,6 @@ function App() {
                 <span><strong>Sir Vibe’s voice</strong><small>Phonon 31M · downloaded and played locally</small></span>
                 <i/>
               </div>
-              <div className="sirvibe-setup-step">
-                <span className="setup-step-icon"><Icon name="camera"/></span>
-                <span><strong>Visual presence</strong><small>MediaPipe face detection · optional camera use</small></span>
-                <i/>
-              </div>
             </div>
             {setupBusy && (
               <div className="sirvibe-setup-progress" aria-live="polite">
@@ -2103,14 +2368,14 @@ function App() {
             )}
             {setupError && <p className="sirvibe-setup-error" role="alert">{setupError}</p>}
             <button type="button" className="sirvibe-setup-start" onClick={() => void prepareSirVibe()} disabled={setupBusy}>
-              {setupBusy ? "Preparing Sir Vibe…" : setupError ? "Retry setup" : "Download & prepare Sir Vibe"}
+              {setupBusy ? "Preparing voice models…" : setupError ? "Retry setup" : "Download voice models"}
               {!setupBusy && <Icon name="arrow"/>}
             </button>
             <button type="button" className="sirvibe-setup-later" onClick={() => setSetupOpen(false)} disabled={setupBusy}>
               Not now
             </button>
             <p className="sirvibe-setup-footnote">
-              No microphone or camera permission is requested here. AI chat still connects to your configured online model; only voice and presence models run locally.
+              No microphone or camera permission is requested here. The speech and voice models run locally; the camera detector is downloaded only when you enable camera presence.
             </p>
           </section>
         </div>
