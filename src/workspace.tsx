@@ -7,6 +7,7 @@ import "./workspace.css";
 import { VoiceInputController } from "./voice-input";
 import { PhraseBuffer } from "./phrase-buffer";
 import { SpeechPhraseQueue } from "./speech-queue";
+import { clearMemories, forgetMemories, listMemories, rememberMemory, searchMemories, type SavedMemory } from "./memory";
 import { SirVibes, type SirVibesMood } from "./sir-vibes";
 import type { CameraPresenceProvider } from "./camera";
 import type { PhononTTS as PhononTtsEngine } from "phonon-tts";
@@ -534,6 +535,9 @@ function App() {
   const [setupProgress, setSetupProgress] = useState(0);
   const [setupMessage, setSetupMessage] = useState("Prepare the optional on-device voice models.");
   const [setupError, setSetupError] = useState("");
+  const [savedMemories, setSavedMemories] = useState<SavedMemory[]>(() => {
+    try { return listMemories(localStorage); } catch { return []; }
+  });
   const [audioRepliesEnabled, setAudioRepliesEnabled] = useState(() => {
     try { return localStorage.getItem(AUDIO_REPLIES_KEY) !== "off"; } catch { return true; }
   });
@@ -634,8 +638,11 @@ function App() {
     visibleBoardContent: workspace.board.elements.slice(0, 80).map((element: any) => ({
       type: element.type, x: Math.round(element.x || 0), y: Math.round(element.y || 0),
       text: typeof element.text === "string" ? element.text.slice(0, 180) : undefined
+    })),
+    localMemories: savedMemories.slice(0, 16).map((memory) => ({
+      id: memory.id, category: memory.category, content: memory.content
     }))
-  }), [workspace.title, workspace.chats, workspace.activeChatId, workspace.board.elements, workspace.messages]);
+  }), [workspace.title, workspace.chats, workspace.activeChatId, workspace.board.elements, workspace.messages, savedMemories]);
 
   const persistWorkspaceNow = useCallback((snapshot: WorkspaceData) => {
     try {
@@ -1257,11 +1264,25 @@ function App() {
           setNotice("Working on the whiteboard: " + call.name.replaceAll("_", " ") + "…");
           let result: unknown;
           try {
-            result = api
-              ? executeCanvasTool(api, call)
-              : { error: "The whiteboard is still connecting. Try the canvas action again in a moment." };
+            const args = parseToolArguments(call.arguments);
+            if (call.name === "memory_remember") {
+              const saved = rememberMemory(localStorage, String(args.content || ""), String(args.category || "general"));
+              setSavedMemories(listMemories(localStorage));
+              result = { saved: true, storage: "this browser only", memory: saved };
+            } else if (call.name === "memory_search") {
+              result = { memories: searchMemories(localStorage, String(args.query || "")) };
+            } else if (call.name === "memory_forget") {
+              const query = String(args.query || "");
+              const removed = query.trim().toLocaleLowerCase() === "all" ? clearMemories(localStorage) : forgetMemories(localStorage, query);
+              setSavedMemories(listMemories(localStorage));
+              result = { removed, remaining: listMemories(localStorage).length };
+            } else {
+              result = api
+                ? executeCanvasTool(api, call)
+                : { error: "The whiteboard is still connecting. Try the canvas action again in a moment." };
+            }
           } catch (error) {
-            result = { error: error instanceof Error ? error.message : "Canvas operation failed." };
+            result = { error: error instanceof Error ? error.message : "The requested operation failed." };
           }
           history.push({
             role: "tool",
@@ -1925,6 +1946,26 @@ function App() {
                       <button type="button" className="setup-again-button" onClick={() => { setProfileOpen(false); setSetupOpen(true); setSetupError(""); }}>
                         <Icon name="download"/> Prepare local models
                       </button>
+                    </div>
+                    <div className="settings-card">
+                      <div className="setting-section-title">ON-DEVICE MEMORY</div>
+                      <div className="setting-row"><span>Saved memories</span><strong>{savedMemories.length} · this browser</strong></div>
+                      <p className="privacy-description">The assistant saves a memory only when you explicitly ask. These records do not sync to another device.</p>
+                      {savedMemories.slice(0, 6).map((memory) => (
+                        <div className="setting-row" key={memory.id}>
+                          <span>{memory.content}</span>
+                          <button type="button" className="setup-again-button" onClick={() => {
+                            forgetMemories(localStorage, memory.id);
+                            setSavedMemories(listMemories(localStorage));
+                          }}>Remove</button>
+                        </div>
+                      ))}
+                      {savedMemories.length > 0 && (
+                        <button type="button" className="setup-again-button" onClick={() => {
+                          clearMemories(localStorage);
+                          setSavedMemories([]);
+                        }}>Clear all memories</button>
+                      )}
                     </div>
                     <div className="settings-card">
                       <div className="setting-section-title">PRIVACY</div>

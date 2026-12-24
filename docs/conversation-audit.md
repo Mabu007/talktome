@@ -86,3 +86,12 @@ The pinned `phonon-tts@0.9.0` API exposes `tts.stream(text, { signal })` as an a
 - Optional model preparation remains accessible from Workspace Profile → Local Models.
 - The preparation dialog now downloads speech recognition and Phonon voice only.
 - Camera presence assets remain lazy and load only when the user turns on camera presence.
+
+
+## Stage 4 implemented in this branch: opt-in on-device memory
+
+- Added `memory_remember`, `memory_search` and `memory_forget` tools.
+- The assistant is instructed to save only when the user explicitly asks, and never to store secrets or sensitive personal data.
+- Memories are stored in browser local storage, included as bounded context and searchable on demand.
+- The profile includes a memory count, per-item removal and a clear-all action.
+- Storage is explicitly device-local; account authentication and cross-device synchronization are not implemented.

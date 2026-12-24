@@ -9,10 +9,10 @@ eSirVibe opens directly into one infinite whiteboard with Sir Vibe, an animated 
 - **Floating Chat:** Chat mode opens a movable conversation card over the canvas. Its conversation is saved with the active drawing.
 - **Saved drawings:** create a fresh canvas, give it a title and Save it to the Drawings library. Open a saved drawing later, continue editing it (changes are autosaved), or delete it from the library.
 - **Local demo agent:** works without API credentials. It can sketch general concept maps and common visual examples, and it can show working for simple one-variable linear equations.
-- **Local persistence:** the active workspace and saved drawings are stored in this browser. Saved drawings include their canvas and conversation history.
+- **Local persistence:** the active workspace, saved drawings and explicitly saved memories are stored in this browser. Memories can be inspected and cleared in Workspace Profile; they do not sync across devices.
 - **MediaPipe presence detection:** the Presence button loads face detection only after the user enables the camera. No camera starts automatically.
-- **Speech output:** Kokoro TTS loads on demand when Sir Vibe speaks. It downloads a large local model on first use; browser speech synthesis is the fallback if Kokoro cannot load.
-- **Speech input:** voice recognition is opt-in and uses browser speech recognition support when available.
+- **Speech output:** Phonon 31M TTS loads on demand when Sir Vibe speaks; browser speech synthesis is the fallback if Phonon cannot load.
+- **Speech input:** voice recognition is opt-in. The default path uses MediaPipe + Moonshine Tiny locally; browser speech recognition remains a fallback.
 
 ## AI provider is optional
 
@@ -46,11 +46,13 @@ For production-style local serving:
 ## MediaPipe components
 
 - `@mediapipe/tasks-vision` loads the face detector when Presence is enabled. Detection runs locally in the browser. Camera access is opt-in and no video is uploaded or stored by this feature.
-- `@mediapipe/tasks-audio` powers local Kokoro text-to-speech. The model is not downloaded on app startup; it loads only when a voice reply is requested. The initial download is approximately 295 MB. If the model or browser delegate is unavailable, Kokoro falls back to browser voice.
+- `phonon-tts` powers local Phonon 31M text-to-speech. The model is not downloaded on app startup; it loads only when a voice reply is requested. If Phonon cannot load, browser speech synthesis is the fallback.
+- MediaPipe Tasks Audio + Moonshine Tiny power local speech recognition; speech model assets load when the user starts voice or explicitly prepares local models.
+- Face detection assets load only when the user enables camera presence.
 
 ## Persistence
 
-Drawings and the active workspace are stored in browser local storage. Supabase is not used. Firebase Authentication and Firestore are not required for the current preview; they can be added later as an optional account and cloud-sync layer without blocking the whiteboard.
+Drawings, the active workspace and explicitly saved memories are stored in browser local storage. Supabase is not used. Firebase Authentication and Firestore are not currently connected, so there is no account-based or cross-device memory sync.
 
 The current storage key is:
 

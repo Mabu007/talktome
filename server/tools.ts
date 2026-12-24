@@ -140,6 +140,36 @@ const tools: AgentToolDefinition[] = [
     parameters: { type: "object", properties: {}, additionalProperties: false }
   },
   {
+    name: "memory_remember",
+    description: "Save a short, non-sensitive fact or preference to this browser's local memory. Use ONLY when the user explicitly asks you to remember or save something. Never store passwords, access tokens, financial account details, health information, or other sensitive personal data.",
+    parameters: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: "One concise fact or preference, maximum 500 characters." },
+        category: { type: "string", description: "Short category such as preference, project, or goal." }
+      },
+      required: ["content"], additionalProperties: false
+    }
+  },
+  {
+    name: "memory_search",
+    description: "Search the user's saved local memories when a previous preference, project detail or fact is relevant to the current conversation.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string", description: "Keywords describing the memory to find." } },
+      required: ["query"], additionalProperties: false
+    }
+  },
+  {
+    name: "memory_forget",
+    description: "Remove saved local memories matching a user's explicit request to forget a fact. Use memory ID for a specific record. Use query 'all' only when the user explicitly asks to clear all saved memories.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string", description: "Exact memory ID, phrase to remove, or 'all' to clear every memory." } },
+      required: ["query"], additionalProperties: false
+    }
+  },
+  {
     name: "get_local_time",
     description: "Get the current local date and time in the application's configured timezone.",
     parameters: { type: "object", properties: {}, additionalProperties: false }
